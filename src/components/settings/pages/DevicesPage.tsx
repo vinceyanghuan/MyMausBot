@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Laptop, Loader2 } from "lucide-react";
 import { deviceGroup, privateNetwork, groupByKind, type Device, type DeviceAction, type DeviceGroup, type PrivateNetwork } from "@/lib/devices";
+import { computerSharingAccess, LanComputerSharing, localLanShare } from "../../devices/LanComputerSharing";
 import { copyText } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 import { olderAppPhones, showTunnelRetiredNotice } from "@/lib/phone-link";
@@ -269,6 +270,10 @@ export function DevicesPage() {
     progress: updateAll.progress,
   };
 
+  const lanShare = ctx.here && !ctx.cloud && !ctx.client ? localLanShare(c.state) : null;
+  const lanSharing = lanShare && <LanComputerSharing share={lanShare} controller={c} advanced={ctx.advanced}
+    {...computerSharingAccess(config, access)} onConnected={adding ? refresh : undefined} />;
+
   if (adding) {
     const leave = (id?: string) => {
       const from = adding.from;
@@ -282,7 +287,7 @@ export function DevicesPage() {
       : <p aria-busy="true" className="text-ink-secondary"><Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" /></p>;
     return <AddDevicePanel here={ctx.here} cloud={ctx.cloud} devices={devices} loaded={loaded} network={network} networkAction={networkAction}
       tailnetAddress={companion?.tailnetShare?.origin ?? null} start={adding.start} viaKeys={adding.keys} onBack={leave} onConnected={refresh}
-      phoneSteps={phoneSteps} advanced={ctx.advanced} setSub={setSub}
+      lanSharing={lanSharing} phoneSteps={phoneSteps} advanced={ctx.advanced} setSub={setSub}
       canConnectServer={Boolean(workspaces?.add)} onCheck={() => void check()} checking={c.busy}
       onGetCloud={workspaces?.add ? () => { setAdding(null); dispatch({ type: "toggleAppSettings", open: false }); void workspaces.add?.("cloud"); } : null} />;
   }
@@ -333,6 +338,7 @@ export function DevicesPage() {
     {groups.map((entry) => {
       const phones = entry.group === "phones";
       return <div key={entry.group} className="contents">
+        {entry.group === "computers" && lanSharing}
         <GroupSection group={entry.group} devices={entry.devices} opened={opened} onAction={onAction} now={now}
           block={phones ? "phones" : undefined} notes={phones ? phoneNotes : undefined} notice={notice?.group === entry.group ? noticeLine : undefined}
           lead={phones && ctx.here ? <><PairWithCloudRow />{state && <OpenCodeRow c={c} state={state} />}</> : undefined}

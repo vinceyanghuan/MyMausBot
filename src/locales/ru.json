@@ -6389,6 +6389,8 @@
   "sidebar.update.upToDateOther": "{name}: установлена последняя версия",
   "sidebar.update.howOther": "Тот, кто управляет этим сервером, обновляет его командой: {command}",
   "sidebar.update.howOtherRestart": "Тот, кто управляет этим сервером, обновляет его командой: {command}, а затем перезапускает",
+  "approval.yourComputer.egoSite": "Разрешить ego-lite работать с {origin} только в этом ходе диалога? Окно браузера может выйти на передний план.",
+  "approval.yourComputer.egoDetail": "Вы можете отклонить запрос или в любой момент взять управление на себя.",
   "approval.yourComputer.browserSite": "Мне нужно воспользоваться вашим браузером {app}, где вы вошли в {site}. Разрешить один раз?",
   "approval.yourComputer.browser": "Мне нужно воспользоваться вашим браузером {app}, где вы вошли в свои аккаунты. Разрешить один раз?",
   "approval.yourComputer.site": "Мне нужно воспользоваться вашим браузером, где вы вошли в {site}. Разрешить один раз?",

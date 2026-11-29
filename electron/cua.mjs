@@ -1,3 +1,4 @@
+import { localClient, localClientId } from "./local-client.mjs";
 // Packaged: an embedded cua-driver daemon, so macOS TCC grants attribute to OpenMausBot; dev attaches to CuaDriver.app.
 // Agents use the stdio MCP proxy, which executes nothing; the host-owned daemon does.
 
@@ -40,7 +41,7 @@ const STANDALONE_SOCKET = path.join(
   app.getPath("home"),
   "Library/Caches/cua-driver/cua-driver.sock",
 );
-const HOST_BUNDLE_ID = "com.openmausbot.app";
+const HOST_BUNDLE_ID = localClient ? localClientId : "com.openmausbot.app";
 const CUA_ENV = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" };
 const execFileAsync = promisify(execFile);
 process.env.CUA_DRIVER_RS_TELEMETRY_ENABLED ??= "0";
@@ -170,6 +171,10 @@ export function resolveWindowsDriver() {
 }
 
 export function resolveDriverBinary() {
+  if (localClient) {
+    const bundled = path.join(process.resourcesPath, "cua-driver");
+    return fs.existsSync(bundled) ? bundled : null;
+  }
   if (process.env.CUA_DRIVER_PATH) return process.env.CUA_DRIVER_PATH;
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, "cua-driver" + (process.platform === "win32" ? ".exe" : ""));
@@ -228,6 +233,7 @@ async function loadEmbeddedSdk() {
 }
 
 async function attachStandalone(signal) {
+  if (localClient) return null;
   // Windows must stay on the owned embedded host, never an unrelated daemon.
   if (process.platform !== "darwin") return null;
   const driver = fs.existsSync(INSTALLED_DRIVER) ? INSTALLED_DRIVER : null;
@@ -360,7 +366,7 @@ export async function startCua({ attempt = 0 } = {}) {
         };
       }
     }
-  } else if (process.platform === "darwin" && (await socketAlive(STANDALONE_SOCKET))) {
+  } else if (!localClient && process.platform === "darwin" && (await socketAlive(STANDALONE_SOCKET))) {
       // Never on Windows: the shared pipe belongs to whatever driver the user has, so it is never adopted implicitly.
     nextConnection = {
       mode: "standalone",

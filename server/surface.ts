@@ -12,6 +12,7 @@ export type Destination = Surface | "off" | undefined;
 export type ComputerWant = "cloud" | "vm" | "local" | "off" | undefined;
 
 export interface MountedSurfaces {
+  egoLite?: boolean;
   computer: Surface | null;
   browser: boolean;
 }
@@ -314,7 +315,10 @@ export function surfacePrompt(
   const reportBack = opts.botOpened && !opts.canSelect;
   const computer = mounted.computer ? surfaceLabel(mounted.computer) : null;
   let text = "";
-  if (mounted.computer === "local" && !opts.cloudHome) {
+  if (mounted.computer === "local" && mounted.egoLite && !opts.cloudHome) {
+    text = " You are working on this Mac. For browser work here, use the computer tool ego_lite_page by default. It runs ego-browser against an owned ego-lite task space. Read its snapshot, act on current refs, and verify the result. The person approves the site for this turn and can take control. Stop on denial or takeover. Finish the space when done."
+      + (mounted.browser ? " The built-in browser is also available if the person explicitly requests it." : "");
+  } else if (mounted.computer === "local" && !opts.cloudHome) {
     text = mounted.browser
       ? ` Two surfaces are mounted this turn: the built-in browser (the browser server's browser_navigate, browser_snapshot, browser_click, browser_fill and friends) and this computer (the computer server's tools). Web tasks → the built-in browser. Desktop apps, files and shell → this computer tools. ${BOTH_IN_ONE_TASK} If you need the user to sign in, say which surface — the Browser tab or this computer.${YOUR_COMPUTER_BESIDE_BROWSER}`
       : YOUR_COMPUTER_ALONE;
@@ -358,6 +362,9 @@ export function surfacePrompt(
   }
   if (opts.thisComputer && !opts.cloudHome && !reportBack && mounted.computer !== "local") {
     text += ownFilesSentence(opts.thisComputer, mounted.computer, Boolean(opts.canSelect), opts.lentToServer);
+  }
+  if (opts.canSelect && opts.worksOnAuto && !opts.pinned && !mounted.computer && !opts.cloudHome && process.platform === "darwin") {
+    text += " When this request calls for ego-lite on this Mac, request This computer using select_computer and wait for the approved switch.";
   }
   return text + (opts.note ?? "");
 }

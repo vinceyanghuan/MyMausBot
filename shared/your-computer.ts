@@ -8,11 +8,15 @@ export interface YourComputerCall {
   app?: string;
   /** A host name only, never a path or query: "calendar.google.com". */
   site?: string;
+  /** The canonical HTTP(S) origin requested for an ego-lite page in this turn. */
+  egoOrigin?: string;
   /** The call reads or saves files in the person's folders. */
   files?: boolean;
 }
 
 export const YOUR_COMPUTER_WORDS = {
+  "approval.yourComputer.egoSite": "Allow ego-lite to use {origin} for this turn only? Its window may come to the foreground.",
+  "approval.yourComputer.egoDetail": "You can deny this request or take control at any time.",
   "approval.yourComputer.browserSite": "I need to use your {app} where you're signed in to {site}. Allow once?",
   "approval.yourComputer.browser": "I need to use your {app} where you're signed in. Allow once?",
   "approval.yourComputer.site": "I need to use your browser where you're signed in to {site}. Allow once?",
@@ -63,6 +67,15 @@ export function cleanSiteName(value: unknown): string | undefined {
   return /^(?=.{1,100}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(host) ? host : undefined;
 }
 
+function isEgoOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
 function siteOf(url: unknown): string | undefined {
   if (typeof url !== "string") return undefined;
   try {
@@ -93,7 +106,10 @@ export function describeComputerCall(frame: unknown): YourComputerCall {
 }
 
 /** The question for this call, as a catalog key and its values. */
-export function yourComputerQuestion(call: YourComputerCall = {}): { key: YourComputerKey; params: Record<string, string> } {
+export function yourComputerQuestion(call: YourComputerCall = {}): { key: YourComputerKey; detailKey?: YourComputerKey; params: Record<string, string> } {
+  if (typeof call.egoOrigin === "string" && isEgoOrigin(call.egoOrigin)) {
+    return { key: "approval.yourComputer.egoSite", detailKey: "approval.yourComputer.egoDetail", params: { origin: call.egoOrigin } };
+  }
   if (call.files === true) return { key: "approval.yourComputer.files", params: {} };
   const app = cleanAppName(call.app);
   const site = cleanSiteName(call.site);

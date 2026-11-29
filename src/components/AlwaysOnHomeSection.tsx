@@ -80,6 +80,7 @@ function ThisComputerHome({ home, setHome, c, state, onAddPhone, onAddComputer, 
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const paired = usePairedCount(state, home.on);
+  const reachable = companionRoutesOn(state) || (!blocked && state.lanShare?.on && state.lanShare.origin && !state.lanShare.error);
   const set = (on: boolean) => {
     const bridge = ogb()?.alwaysOnHome;
     if (!bridge) return;
@@ -91,7 +92,7 @@ function ThisComputerHome({ home, setHome, c, state, onAddPhone, onAddComputer, 
     <>
       <SettingRow title={title} subtitle={t("alwaysOn.line")}
         message={failed ? <span role="alert" className="text-danger">{t("alwaysOn.failed")}</span>
-          : home.on ? <span data-always-on-status="" aria-live="polite">{companionRoutesOn(state) ? homeStatusLine(paired) : t("alwaysOn.status.noWay")}</span> : undefined}>
+          : home.on ? <span data-always-on-status="" aria-live="polite">{reachable ? homeStatusLine(paired) : t("alwaysOn.status.noWay")}</span> : undefined}>
         <span data-always-on-switch="" className="contents">
           <Switch checked={home.on} disabled={busy} aria-label={title} onClick={() => set(!home.on)} />
         </span>
@@ -203,7 +204,7 @@ function AddedComputer({ server, status, offered }: { server: SavedServer; statu
 
 /** On the person's main computer: the steps to add a spare computer, then each one added and what it can do. Connect is
  * Add your own server's steps (`onConnect`). */
-function AddAlwaysOnComputer({ onConnect }: { onConnect: () => void }) {
+function AddAlwaysOnComputer({ onConnect, lanAvailable }: { onConnect: () => void; lanAvailable: boolean }) {
   const [open, setOpen] = useState(false);
   const { servers, status, offers } = useSavedServers();
   const title = t("alwaysOn.add.title");
@@ -212,7 +213,7 @@ function AddAlwaysOnComputer({ onConnect }: { onConnect: () => void }) {
       <SettingsFoldRow id="add-always-on" title={title} subtitle={t("alwaysOn.add.line")} open={open} onToggle={() => setOpen(!open)}>
         <ol data-always-on-steps="" className="flex list-decimal flex-col gap-2 px-4 py-3 pl-8 text-[13px] leading-[18px] text-ink">
           <li>{t("alwaysOn.add.step1Devices", { app: productName() })}</li>
-          <li>{t("alwaysOn.add.step2")}</li>
+          <li>{t(lanAvailable ? "devices.lan.otherComputer" : "alwaysOn.add.step2")}</li>
           <li className="flex flex-wrap items-center gap-3">
             <span>{t("alwaysOn.add.step3")}</span>
             <button type="button" className="ui-button ui-button-primary" data-always-on-connect="" onClick={onConnect}>{t("alwaysOn.add.connect")}</button>
@@ -243,7 +244,7 @@ export function AlwaysOnHomeSection({ c, state, onAddPhone, onAddComputer, onCon
     <SettingsGroup label={t("alwaysOn.section")} block="always-on" description={t("alwaysOn.sectionLine")}>
       <SettingsRows>
         {home && <ThisComputerHome home={home} setHome={setHome} c={c} state={state} onAddPhone={onAddPhone} onAddComputer={onAddComputer} blocked={blocked} />}
-        {addHere && !home?.on && <AddAlwaysOnComputer onConnect={onConnect} />}
+        {addHere && !home?.on && <AddAlwaysOnComputer onConnect={onConnect} lanAvailable={Boolean(state.lanShare)} />}
       </SettingsRows>
     </SettingsGroup>
   );

@@ -48,6 +48,7 @@ export interface CompanionState {
   tailscaleProblem?: "not-installed" | "no-cli" | "not-running" | "needs-permission" | "needs-approval" | "signed-out" | "magicdns" | "custom-name";
   /** This computer's own server on the tailnet, for the person's other computers. Absent on older builds. */
   tailnetShare?: TailnetShareState;
+  lanShare?: { on: boolean; origin: string | null; error: string | null };
   lan?: string | null;
   hosts?: string[];
   endpoints?: CompanionEndpoint[];
@@ -83,6 +84,7 @@ export type CompanionBridge = {
   setTailscale?: (on: boolean) => Promise<CompanionState>;
   /** Whether the person's other computers may open this one over Tailscale. */
   setTailscaleComputers?: (on: boolean) => Promise<CompanionState>;
+  setLanComputers?: (on: boolean) => Promise<CompanionState>;
   setRoute?: (route: CompanionRoute, on: boolean) => Promise<CompanionState>;
   dismissNotice?: (route: CompanionRoute) => Promise<CompanionState>;
   pairing: (open: boolean, expectedToken?: string) => Promise<CompanionState>;

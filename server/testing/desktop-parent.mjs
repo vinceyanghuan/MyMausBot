@@ -26,6 +26,7 @@ const cuaGrant = () => {
 
 if (token || cuaFile) {
   const listeners = [];
+  if (process.send) process.on("message", data => { for (const listener of listeners) listener({ data }); });
   if (cuaFile) {
     watchFile(cuaFile, { interval: 25, persistent: false }, () => {
       const grant = cuaGrant();
@@ -43,7 +44,7 @@ if (token || cuaFile) {
         if (cuaFile) queueMicrotask(() => listener({ data: cuaGrant() }));
         if (tailnetShare) queueMicrotask(() => listener({ data: { type: "openmausbot:tailnet-share", share: JSON.parse(tailnetShare) } }));
       },
-      postMessage() {},
+      postMessage(message) { process.send?.(message); },
     },
   });
 }

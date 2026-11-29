@@ -143,7 +143,7 @@ function approvalWords(pending: Pending, botName?: string): { line: string; summ
 
 /** An inbox's copy names the conversation it was asked in, as the way back there. */
 function CopyHeader({ message, asker, line }: { message: Message; asker: Asker; line: string }) {
-  return <AskHeader asker={asker} line={line} origin={useInboxOrigin(message)} />;
+  return <AskHeader asker={asker} line={line} wrap={Boolean(message.card?.yourComputer?.egoOrigin)} origin={useInboxOrigin(message)} />;
 }
 
 export const PendingApprovalPanel = memo(function PendingApprovalPanel({
@@ -175,6 +175,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   const hidden = detail && detail !== inline ? detail : "";
   const skill = pending.message.card?.skillRequest;
   const placeCard = Boolean(pending.message.card?.computerAsk);
+  const showFullOrigin = Boolean(pending.message.card?.yourComputer?.egoOrigin);
   return (
     <div
       role="region"
@@ -192,9 +193,9 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
     >
       <div className="flex min-w-0 items-center gap-2" aria-live="polite">
         <div className="min-w-0 flex-1">
-          {placeCard ? <AskKickerRow kicker={{ icon: <Monitor />, label: line }} /> : asker ? pending.message.inbox?.origin ? <CopyHeader message={pending.message} asker={asker} line={line} /> : <AskHeader asker={asker} line={line} /> : (
+          {placeCard ? <AskKickerRow kicker={{ icon: <Monitor />, label: line }} /> : asker ? pending.message.inbox?.origin ? <CopyHeader message={pending.message} asker={asker} line={line} /> : <AskHeader asker={asker} line={line} wrap={showFullOrigin} /> : (
             <div className="flex items-center gap-1.5 text-[13px] leading-[18px] text-ink-secondary">
-              <ShieldCheck size={15} className="shrink-0" aria-hidden="true" /><span className="min-w-0 truncate">{line}</span>
+              <ShieldCheck size={15} className="shrink-0" aria-hidden="true" /><span className={showFullOrigin ? "min-w-0 [overflow-wrap:anywhere]" : "min-w-0 truncate"}>{line}</span>
             </div>
           )}
         </div>

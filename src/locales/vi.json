@@ -4982,6 +4982,8 @@
   "mcp.team.onlyMeOn": "Chỉ bạn dùng được. Đồng đội có thể thêm khóa của riêng họ từ trang nhóm của họ.",
   "mcp.auth.loadingTools": "Đã đăng nhập. Đang kết nối…",
   "automations.firstRun": "Lần chạy đầu {when}",
+  "approval.yourComputer.egoSite": "Cho phép ego-lite sử dụng {origin} chỉ trong lượt này? Cửa sổ trình duyệt có thể xuất hiện ở phía trước.",
+  "approval.yourComputer.egoDetail": "Bạn có thể từ chối yêu cầu này hoặc tiếp quản bất cứ lúc nào.",
   "approval.yourComputer.browserSite": "Tôi cần dùng {app} của bạn, nơi bạn đã đăng nhập {site}. Cho phép một lần?",
   "approval.yourComputer.browser": "Tôi cần dùng {app} của bạn, nơi bạn đã đăng nhập. Cho phép một lần?",
   "approval.yourComputer.site": "Tôi cần dùng trình duyệt của bạn, nơi bạn đã đăng nhập {site}. Cho phép một lần?",

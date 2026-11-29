@@ -1,11 +1,12 @@
+import { localClient, localClientId } from "../local-client.mjs";
 // Names and identities of a saved app's launcher on this computer: what its file is called, which bundle or taskbar
 // identity it carries, and the link it opens.
 import { createHash } from "node:crypto";
 
 export { launcherLink, validAppId } from "../app-link.mjs";
 
-export const FOLDER_NAME = "MausBot Apps";
-export const HOST_BUNDLE_ID = "com.openmausbot.app";
+export const FOLDER_NAME = localClient ? "OpenMausBot Ego Lite Apps" : "MausBot Apps";
+export const HOST_BUNDLE_ID = localClient ? localClientId : "com.openmausbot.app";
 
 const BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/;
 

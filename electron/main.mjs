@@ -1,4 +1,6 @@
+import { localClient, localBootState, takeLocalBootLease } from "./local-client.mjs";
 import { launchRecord } from "./launch-record-main.mjs"; import { app, autoUpdater as nativeAutoUpdater, BrowserWindow, Tray, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, utilityProcess, nativeTheme } from "electron"; import { createBrowserPanes, fromAppWindow } from "./browser-pane-main.mjs";
+import { createLanComputers, lanPreference, trackLanPage } from "./lan-computers.mjs";
 import { createRequire } from "node:module";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -133,7 +135,7 @@ const { MIN_BOUNDS, normalizeUnreadCount, resolveWindowState } = require("./wind
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // vite binds IPv4; a bare "localhost" can resolve to ::1.
 const DEV_URL = process.env.ELECTRON_START_URL ?? "http://127.0.0.1:5199";
-let SERVER_PORT = 8799;
+let SERVER_PORT = localClient ? 0 : DESKTOP_PORTS[0];
 const APP_ICON = path.join(__dirname, "resources/app-icon.png");
 let desktopViewerWindow = null;
 let desktopViewerOwner = null;
@@ -183,7 +185,7 @@ const linuxSoftwareRendering = process.platform === "linux" && (linuxDisablesGpu
 if (linuxSoftwareRendering) app.disableHardwareAcceleration();
 if (process.platform === "linux") { app.setDesktopName("com.openmausbot.app.desktop"); disableWaylandColorManager(app.commandLine); }
 
-if (!app.requestSingleInstanceLock()) {
+if (!localClient && !app.requestSingleInstanceLock()) {
   console.log("[desktop] OpenMausBot is already running — focusing that window");
   process.exit(0);
 }
@@ -569,7 +571,7 @@ function publicManagedCompanionState() {
 
 function decorateDesktopCompanionState(state) {
   syncCompanionKeepAwake(reachableForKeepAwake(state, tailnetShare.state()), state.keepAwake === true);
-  return { ...state, managedConnection: publicManagedCompanionState(), tailnetShare: tailnetShare.state(), relayToken: companionE2E?.relayToken ?? null };
+  return { ...state, ...(localClient && !desktopRemoteAccess ? { lanShare: lanComputers.state() } : {}), managedConnection: publicManagedCompanionState(), tailnetShare: tailnetShare.state(), relayToken: companionE2E?.relayToken ?? null };
 }
 
 async function desktopCompanionState() {
@@ -677,6 +679,11 @@ async function stopDesktopCompanion({ remember = true } = {}) {
   return desktopCompanionState();
 }
 
+let lanPageFor;
+const lanComputers = createLanComputers({
+  preference: workspace => lanPreference(app.getPath("userData"), workspace),
+  allowed: () => localClient && !desktopRemoteAccess && remotePolicyAllows({ managed: app.isPackaged, client: managedDesktop }),
+});
 const tailnetShare = createTailnetShare({ check: checkTailscale, allowed: () => remotePolicyAllows({ managed: app.isPackaged && !desktopRemoteAccess, client: managedDesktop }), markerFile: () => path.join(app.getPath("userData"), "tailnet-serve.marker"), log: slog }); const phoneLinkRoutes = createPhoneLinkRoutes({ shareChanged: () => tailnetShare.apply(companionSettings().routes.tailscale), rememberRoute: rememberCompanionRoute, routeOn: companionRouteOn, tailscaleRoute: () => companionSettings().routes.tailscale, dismissNotice: dismissCompanionNotice, state: () => desktopCompanionState(), running: companionRunning, log: slog, changed: (route, on) => (route !== "https" ? companionE2E?.reconcile() : on ? startManagedCompanionConnection({ waitForVerification: false }) : stopManagedCompanionEndpointLocally()),
   wake: () => (!companionRunning() && companionStartsAtLaunch({ remoteClient: Boolean(desktopRemoteAccess), serverReady }) ? startDesktopCompanion({ waitForHosted: false, remember: false }) : null), sleep: () => stopDesktopCompanion({ remember: false }) });
 setCompanionMigrationFacts(() => ({ managedAddress: Boolean(managedCompanionTunnelAccess(secureCredentials)) }));
@@ -896,7 +903,11 @@ function ensureManagedDesktop() {
   managedDesktop = createManagedDesktopClient({
     store, platform: process.platform, deviceName: os.hostname().slice(0, 100) || "My computer",
     applyConnection: connection => managedDesktopRelay.send(serverProc, connection),
-    applyPolicy: policy => managedDesktopRelay.sendPolicy(serverProc, policy),
+    applyPolicy: policy => {
+      const sent = managedDesktopRelay.sendPolicy(serverProc, policy);
+      lanComputers.recheck();
+      return sent;
+    },
     migrateIdentity: identity => managedDesktopRelay.sendIdentity(serverProc, identity),
     library: orgLibrary,
     appVersion: app.getVersion(),
@@ -1042,7 +1053,7 @@ async function runCompanyBackup(kind, input, scheduled = null) {
     const status = await localBackupStatus(proc);
     if (status.pendingRestore) {
       publishCompanyBackupState({ busy: false, pendingRestore: true });
-      throw new Error("Restart OpenMausBot to finish the pending restore before starting another backup operation.");
+      throw new Error(`Restart ${app.name} to finish the pending restore before starting another backup operation.`);
     }
     if (status.busy) throw companyBackupDeferred();
     const transfers = createCompanyBackups({
@@ -1151,7 +1162,7 @@ async function startServerOn(port, dataDir = runningDataDir ?? startupEnvironmen
       if (browserPanes.receive(proc, message) || trustedApprovalMode.receive(proc, message)) return;
       if (managedDesktopRelay.receive(proc, message)) return;
       if (orgLibrary?.receive(message)) return;
-      if (receivePhoneSecretSave(proc, message) || oneHome.receive(proc, message) || tailnetShare.receive(message)) return;
+      if (receivePhoneSecretSave(proc, message) || oneHome.receive(proc, message) || tailnetShare.receive(message) || lanComputers.receive(proc, message)) return;
     } catch (error) {
       slog(`desktop private sync rejected: ${error?.message ?? error}`);
     }
@@ -1159,11 +1170,13 @@ async function startServerOn(port, dataDir = runningDataDir ?? startupEnvironmen
   proc.once("spawn", () => {
     slog(`spawned pid=${proc.pid}`); launchAnalytics.stage("server_spawned"); launchRecord.mark("serverSpawned");
     if (!serverSupervisor.isCurrent(proc)) return;
+    if (localClient) lanComputers.attach(proc, dataDir);
     syncDesktopMutationToken(proc); void tailnetShare.attach(proc, port, companionSettings().routes.tailscale);
     syncPhoneSecretKey(proc); grantLocalComputer(proc, (child) => serverSupervisor.isCurrent(child)); browserPanes.attach(proc);
   });
   let exited = false;
   proc.once("exit", (code) => {
+    lanComputers.detach(proc);
     exited = true;
     trustedApprovalMode.rejectProcess(proc);
     managedDesktopRelay.rejectProcess(proc);
@@ -1177,9 +1190,17 @@ async function startServerOn(port, dataDir = runningDataDir ?? startupEnvironmen
     bootTimeoutMs: SERVER_BOOT_TIMEOUT_MS,
     isExited: () => exited || desktopShutdownStarted,
     isListening: listening.heard, listened: listening.announced,
+    ...(localClient && { fetchImpl: (url, options) => {
+      if (!listening.heard() || exited || !serverSupervisor.isCurrent(proc)) throw new Error("Child is not listening");
+      return fetch(url, { ...options, redirect: "error", credentials: "omit" });
+    } }),
     listeningGraceMs: SERVER_LISTENING_GRACE_MS,
   });
-  if (identity.outcome === "ready" && serverSupervisor.isCurrent(proc)) return { proc };
+  if (identity.outcome === "ready" && serverSupervisor.isCurrent(proc)) {
+    // The packaged child has installed its IPC handlers by the time it listens.
+    if (localClient) syncDesktopMutationToken(proc);
+    return { proc };
+  }
   slog(bootFailureMessage(port, identity));
   const stopped = await stopUtilityServer(proc);
   if (!stopped) {
@@ -1251,7 +1272,7 @@ function notifyDesktopViewer(open) {
 }
 
 function openDesktopViewer(owner, rawUrl, rawTitle, contextId) {
-  if (!owner || owner.isDestroyed()) throw new Error("The OpenMausBot window is unavailable");
+  if (!owner || owner.isDestroyed()) throw new Error(`The ${app.name} window is unavailable`);
   const url = desktopViewerUrl(rawUrl);
   const titleCandidate = Object.prototype.toString.call(rawTitle) === "[object String]" ? rawTitle.trim() : "";
   const title = titleCandidate ? titleCandidate.slice(0, 80) : nativeT("native.viewer.fallbackTitle");
@@ -1351,7 +1372,7 @@ function openDesktopViewer(owner, rawUrl, rawTitle, contextId) {
 }
 
 function ensureDesktopWorkspace(owner) {
-  if (!owner || owner.isDestroyed()) throw new Error("The OpenMausBot window is unavailable");
+  if (!owner || owner.isDestroyed()) throw new Error(`The ${app.name} window is unavailable`);
   if (desktopWorkspaceManager) {
     if (desktopWorkspaceOwner !== owner) {
       throw new Error("The two-desktop view belongs to another app window");
@@ -1545,7 +1566,7 @@ function navigateMainWindow(url, keepingRecovery = false) {
 let rememberedHome = null;
 
 function acquireDataDirLeaseFor(dir) {
-  return dir === desktopDataDir()
+  return !localClient && dir === desktopDataDir()
     ? acquireDataDirLease(dir, { t: nativeT, legacyDataDir: path.join(app.getPath("home"), ".opengrokbot") })
     : acquireDataDirLease(dir, { t: nativeT });
 }
@@ -1645,6 +1666,13 @@ async function switchLocalEnvironmentTo(targetDir, targetId, quiet = false, back
 async function switchEnvironment(id, stale = () => false) {
   if (id === LOCAL_ID && cleanWorkspace.profile()) return void await (homeWindow.cloudOrigin() ? localProfiles.open(cleanWorkspace.profile()) : localProfiles.computer()); if (id !== LOCAL_ID && !environmentsState.environments.some((entry) => entry.id === id)) return; if (id === environmentsState.activeId && !homeWindow.asking()) { if (placeSwitch.replacing()) { homeWindow.stay(); homePlaces.remember(placeSwitch.before()); } return; }
   const entry = environmentsState.environments.find((candidate) => candidate.id === id);
+  if (localClient && !desktopRemoteAccess && Boolean(activeRemote(environmentsState)) !== Boolean(entry && entry.kind !== "local")) {
+    if (stale()) return;
+    persistEnvironments(withActive(environmentsState, id));
+    app.relaunch();
+    app.quit();
+    return;
+  }
   if (entry?.team || entry?.cloud) return void await showHome({ place: entry.team ? { team: entry.team.id, name: entry.name } : { cloud: entry.cloud.id, name: entry.name } });
   homePlaces.remember(null);
   if (entry && entry.origin === homeWindow.cloudOrigin()) return void await showHome({ place: "cloud" });
@@ -2037,6 +2065,9 @@ function createWindow({ deferNavigation = false } = {}) {
     });
     void workspaceMenuAction(() => switchEnvironment(LOCAL_ID));
   });
+  if (localClient) lanPageFor = trackLanPage(win.webContents, url =>
+    serverReady && !desktopRemoteAccess && URL.parse(url)?.origin === rendererOrigin() ? runningDataDir : null,
+  () => localSwitchInFlight);
   win.webContents.on("did-navigate", (_event, url) => { homeWindow.navigated(url); placesTogether.navigated(homeOfUrl(url)); });
   // Not did-finish-load: Electron still reports the main frame as loading then.
   win.webContents.on("did-stop-loading", () => {
@@ -2050,7 +2081,7 @@ function createWindow({ deferNavigation = false } = {}) {
     showContextMenu(win, params);
   });
 
-  if (process.env.OMB_SMOKE_TEST === "1") {
+  if (process.env.OMB_SMOKE_TEST === "1" && !(localClient && activeRemote(environmentsState))) {
     win.webContents.once("did-finish-load", async () => {
       try {
         const result = await win.webContents.executeJavaScript(`
@@ -2151,7 +2182,10 @@ function createWindow({ deferNavigation = false } = {}) {
       } catch (error) {
         console.error(`[smoke] renderer-failed ${error?.stack ?? error}`);
       } finally {
-        if (process.env.OMB_SMOKE_KEEP_OPEN !== "1") win.close();
+        if (process.env.OMB_SMOKE_KEEP_OPEN !== "1") {
+          if (localClient) app.quit();
+          else win.close();
+        }
       }
     });
   }
@@ -2589,7 +2623,7 @@ const homeWindow = createHomeWindow({ clean: cleanWorkspace, journal: oneHome.jo
   publish: view => { placeSwitch.waking(view?.screen === "waking"); if (mainWindow && !mainWindow.isDestroyed() && senderIsLocal({ sender: mainWindow.webContents })) mainWindow.webContents.send("home:state-changed", view); },
   go: (url, origin, place) => { if (place?.kind === "team" || place?.kind === "own") { activatePlace(place); if (place.kind === "team") { teamProfileSeeds.opened(place.origin); teamLinks.opened(place.id); } } else if (origin) activateCloud(origin); else if (activeEnvironment(environmentsState)) persistEnvironments(withActive(environmentsState, LOCAL_ID)); return navigateMainWindow(url, true); },
   reopen: (place, still) => reopenSavedServer(place, { still, saved: () => environmentsState.environments.filter(handSaved), fetch: (...args) => session.defaultSession.fetch(...args), opened: async (entry) => { homePlaces.remember(null); persistEnvironments(withActive(environmentsState, entry.id)); return navigateMainWindow(activeOrigin(), true); } }),
-  showLocal: leaving => { if (!mainWindow || mainWindow.isDestroyed()) return createWindow(); if (!leaving) return; persistEnvironments(withActive(environmentsState, LOCAL_ID)); return navigateMainWindow(rendererOrigin()); } });
+  showLocal: leaving => { if (!mainWindow || mainWindow.isDestroyed()) return createWindow(); if (!leaving || (localClient && !runningDataDir && activeRemote(environmentsState))) return; persistEnvironments(withActive(environmentsState, LOCAL_ID)); return navigateMainWindow(rendererOrigin()); } });
 installHomeWindowIpc({ ipcMain, homeWindow, cloudPage: cloudPageAsking });
 /** Every path that shows the window: My Cloud once it is the person's home, else as before. */
 function showHome(options) {
@@ -2784,6 +2818,15 @@ setCuaStateListener((connection) => {
   });
 });
 
+if (localClient) ipcMain.handle("companion:lan-computers", localWorkspaceOnly("companion:lan-computers", async (event, on) => {
+  const page = lanPageFor(event);
+  const proc = serverProc;
+  await lanComputers.set(on, page.workspace);
+  const result = await desktopCompanionState();
+  if (lanPageFor(event) !== page || serverProc !== proc) throw new Error("The local workspace changed.");
+  return result;
+}));
+
 app.whenReady().then(async () => { launchRecord.mark("ready");
   await evictStartupCacheOnce({
     userData: app.getPath("userData"),
@@ -2819,7 +2862,12 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
     revealDownloadWhenDone(item, (filePath) => shell.showItemInFolder(filePath));
   });
   // Registry before lease: the lease and the child's OMB_DATA_DIR both follow a named environment.
-  environmentsState = environmentsStore.read();
+  environmentsState = localClient ? localBootState : environmentsStore.read();
+  if (localClient) {
+    secureCredentials = await bootHeadStart.take("credentials");
+    desktopRemoteAccess = desktopCompanionAccess(secureCredentials);
+  }
+  const needsLocalServer = !localClient || (!desktopRemoteAccess && !activeRemote(environmentsState));
   let bootDataDir = desktopDataDir();
   if (app.isPackaged) {
     const boot = bootEnvironmentDir(environmentsState, desktopDataDir());
@@ -2830,11 +2878,11 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
     }
     bootDataDir = boot.dataDir;
   }
-  if (app.isPackaged) {
+  if (app.isPackaged && needsLocalServer) {
     try { launchRecord.begin("lease");
       // Acquire before either plaintext credential migration touches config.json.
-      desktopDataDirLease = acquireDataDirLease(bootDataDir, { t: nativeT,
-        legacyDataDir: path.join(app.getPath("home"), ".opengrokbot"),
+      desktopDataDirLease = localClient ? takeLocalBootLease(bootDataDir) : acquireDataDirLease(bootDataDir, { t: nativeT,
+        ...(!localClient && { legacyDataDir: path.join(app.getPath("home"), ".opengrokbot") }),
       });
       runningDataDir = bootDataDir; launchRecord.end("lease"); launchRecord.mark("leaseTaken");
     } catch (error) {
@@ -2848,9 +2896,10 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
   }
   installServerSessions({ app, defaultSession: session.defaultSession, serverPort: () => SERVER_PORT,
     ownerToken: () => (app.isPackaged && serverReady ? desktopMutationToken : null) });
-  if (app.isPackaged) app.setAsDefaultProtocolClient("openmausbot");
+  if (app.isPackaged && !localClient) app.setAsDefaultProtocolClient("openmausbot");
   if (process.platform === "darwin") app.dock.setIcon(APP_ICON);
-  secureCredentials = await bootHeadStart.take("credentials"); launchRecord.mark("keysRead");
+  if (!localClient) secureCredentials = await bootHeadStart.take("credentials");
+  launchRecord.mark("keysRead");
   // An orphaned third-party key with no clear handler left: drop it rather than keep it at rest.
   if (secureCredentials && Object.hasOwn(secureCredentials, "assemblyAiApiKey") && !credentialStoreUnavailable) {
     try {
@@ -2861,7 +2910,7 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
       slog(`orphaned AssemblyAI key not removed: ${error?.message ?? error}`);
     }
   }
-  if (app.isPackaged) {
+  if (app.isPackaged && !localClient) {
     await secureComposioConfig();
     await secureWorkspaceConfig();
   }
@@ -2927,7 +2976,7 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
   androidDevice.registerIpc(ipcMain);
   registerUpdaterIpc({ pageAllowed: updaterPageAllowed, serverPage: event => activePageOrigin(event), confirmRestart: async (version, server) => Boolean(mainWindow && !mainWindow.isDestroyed()) && (await dialog.showMessageBox(mainWindow, { type: "question", message: nativeT("native.update.forServer", { version, server }), detail: nativeT("native.update.forServerDetail"), buttons: [nativeT("native.update.restartNow"), nativeT("native.update.notNow")], defaultId: 0, cancelId: 1, noLink: true })).response === 0 });
   desktopPrefs = nativeText.prefs;
-  updatesConsent = registerDesktopPrefs({ ipcMain, cloudAccount: () => cloudAccount, prefs: desktopPrefs, localConfig: jsonFile(path.join(desktopDataDir(), "config.json")).read, cloudOffered: () => cloudAccountRestored().then(cloudOffersReady),
+  updatesConsent = registerDesktopPrefs({ ipcMain, cloudAccount: () => cloudAccount, prefs: desktopPrefs, localConfig: () => localClient && !runningDataDir ? null : jsonFile(path.join(localClient ? runningDataDir : desktopDataDir(), "config.json")).read(), cloudOffered: () => cloudAccountRestored().then(cloudOffersReady),
     frame: { made: () => windowFrameMade, restarts: process.platform === "win32", changed: () => void broadcastDesktopCapabilities() },
     languageChanged: (language, sender) => {
       for (const win of appWindows()) if (!win.isDestroyed() && win.webContents !== sender) win.webContents.send("desktop-language:changed", language);
@@ -2938,7 +2987,7 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
   talk.start({ globalShortcut, screen, prefs: desktopPrefs, remote: () => Boolean(desktopRemoteAccess), away: () => homeWindow.current().kind !== "computer", starting: () => !serverReady, localRequest: localServerRequest, dataDir: () => runningDataDir });
   // Before the window, so the harness has the CUA descriptor on first render.
   cuaReady =
-    !desktopRemoteAccess && (process.platform === "darwin" || process.platform === "linux" || process.platform === "win32")
+    needsLocalServer && !desktopRemoteAccess && (process.platform === "darwin" || process.platform === "linux" || process.platform === "win32")
       ? startCua().catch((e) => {
           console.error("[cua] start failed:", e);
           return { mode: "unavailable", reason: String(e) };
@@ -2958,9 +3007,9 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
       serverReady = false;
       slog(`desktop companion relay failed: ${error?.message ?? error}`);
     }
-  } else if (app.isPackaged) {
+  } else if (app.isPackaged && needsLocalServer) {
     const booted = await startServerPackaged(); if (!booted && !desktopShutdownStarted) launchAnalytics.stage("server_failed");
-    if (!booted && !desktopShutdownStarted && bootDataDir !== desktopDataDir()) {
+    if (!localClient && !booted && !desktopShutdownStarted && bootDataDir !== desktopDataDir()) {
       slog(`boot environment ${bootDataDir} did not start; falling back to the default data dir`);
       persistEnvironments({ ...environmentsState, activeId: LOCAL_ID });
       try {
@@ -2971,7 +3020,7 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
       desktopDataDirLease = null;
       try {
         desktopDataDirLease = acquireDataDirLease(desktopDataDir(), { t: nativeT,
-          legacyDataDir: path.join(app.getPath("home"), ".opengrokbot"),
+          ...(!localClient && { legacyDataDir: path.join(app.getPath("home"), ".opengrokbot") }),
         });
         runningDataDir = desktopDataDir();
       } catch (error) {
@@ -2987,7 +3036,7 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
     if (!serverReady && !desktopShutdownStarted) serverSupervisor.startLater(startServerPackaged); // an always-on home keeps trying
   }
   if (desktopShutdownStarted) return;
-  if (app.isPackaged && !desktopRemoteAccess) { void ensureManagedDesktop().start().then(() => companyBackupSchedule.start()).catch(() => {}); void managedDesktop.whenRestored().then(() => tailnetShare.recheck()); }
+  if (app.isPackaged && !desktopRemoteAccess) { void ensureManagedDesktop().start().then(() => companyBackupSchedule.start()).catch(() => {}); void managedDesktop.whenRestored().then(() => { lanComputers.recheck(); return tailnetShare.recheck(); }); }
   // Fresh local use never makes a Cloud request; start only restores an existing grant.
   if (app.isPackaged && !desktopRemoteAccess) {
     cloudAccountRestoring = true;
@@ -3000,7 +3049,7 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
     void autoStartCompanion({ restored: managedDesktop?.whenRestored(), start: () => startDesktopCompanion({ waitForHosted: false, remember: false }), wanted, log: slog });
   }
   phoneLinkRoutes.start();
-  setLocalOrigin(rendererOrigin());
+  setLocalOrigin(needsLocalServer || desktopRemoteAccess ? rendererOrigin() : null);
   session.defaultSession.webRequest.onCompleted({ urls: ["https://*/api/*"] }, details => homeWindow.responded(details));
   appPermissions = appPermissionHandlers({
     rendererOrigin,
@@ -3026,7 +3075,11 @@ app.whenReady().then(async () => { launchRecord.mark("ready");
   // A cold-start action owns its first navigation; a default load started first would be aborted by it.
   const deliveredOrganizationEntry = await deliverOrganizationEntry();
   const deliveredCloudEntry = await cloudEntry.ready();
-  if (!hiddenStart && !restoredOrganizationEntry && !deliveredOrganizationEntry && !deliveredCloudEntry) await showStartPlace(); void cloudAccountRestored().then(() => teamLinks.ready()); togetherBackground.start();
+  if (!hiddenStart && !restoredOrganizationEntry && !deliveredOrganizationEntry && !deliveredCloudEntry) {
+    if (localClient && !desktopRemoteAccess && activeEnvironment(environmentsState)) createWindow();
+    else await showStartPlace();
+  }
+  void cloudAccountRestored().then(() => teamLinks.ready()); togetherBackground.start();
   // Reconcile incomplete setup and resume interrupted sign-out only once the local app is usable.
   if (hostedAccount) void hostedAccount.restore().catch(() => {});
   // Registering from an unreadable store would mint a second installation identity.

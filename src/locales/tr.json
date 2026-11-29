@@ -4982,6 +4982,8 @@
   "mcp.team.onlyMeOn": "Bunu yalnızca siz kullanabilirsiniz. Ekip arkadaşlarınız kendi anahtarlarını ekip sayfalarından ekleyebilir.",
   "mcp.auth.loadingTools": "Oturum açıldı. Bağlanıyor…",
   "automations.firstRun": "İlk çalışma {when}",
+  "approval.yourComputer.egoSite": "ego-lite yalnızca bu turda {origin} üzerinde işlem yapabilsin mi? Tarayıcı penceresi öne gelebilir.",
+  "approval.yourComputer.egoDetail": "Bu isteği reddedebilir veya istediğiniz zaman denetimi devralabilirsiniz.",
   "approval.yourComputer.browserSite": "{site} sitesinde oturum açtığınız {app} uygulamanızı kullanmam gerekiyor. Bir defalık izin veriyor musunuz?",
   "approval.yourComputer.browser": "Oturum açtığınız {app} uygulamanızı kullanmam gerekiyor. Bir defalık izin veriyor musunuz?",
   "approval.yourComputer.site": "{site} sitesinde oturum açtığınız tarayıcınızı kullanmam gerekiyor. Bir defalık izin veriyor musunuz?",

@@ -6,6 +6,7 @@ import { setLocale } from "@/lib/i18n";
 import { StoreProvider, type Bot, type Message } from "@/state/store";
 import { ApprovalCard } from "./ApprovalCard";
 import {
+  pendingApprovals,
   PendingApprovalActions,
   PendingApprovalPanel,
   spokenApprovalPrompt,
@@ -281,4 +282,26 @@ describe("Brazilian Portuguese approval cards", () => {
     expect(markup).toContain("Permitir uma vez");
     expect(markup).toContain("Não perguntar mais a Mochi sobre Bash:pnpm test");
   });
+});
+
+it("shows the complete ego-lite permission on the chat card, approval strip and spoken prompt", () => {
+  setLocale("zh");
+  const origin = "http://[::1]:8080";
+  const message: Message = { id: "ego-card", role: "bot", kind: "options", at: 1, card: {
+    title: "Server fallback", subtitle: "Server detail", options: ["Allow once", "Deny"], requestId: "ego-ask",
+    tool: "use_your_computer", requestType: "permission", yourComputer: { egoOrigin: origin },
+  } };
+  const [pending] = pendingApprovals([message]);
+  const card = renderToStaticMarkup(createElement(ApprovalCard, { message }));
+  const strip = renderToStaticMarkup(createElement(PendingApprovalPanel, { pending, count: 1, index: 0 }));
+  expect(strip).toContain("[overflow-wrap:anywhere]");
+  for (const text of [card, strip, spokenApprovalPrompt(pending, "Mochi")]) {
+    expect(text).toContain(`允许 ego-lite 仅在本回合操作 ${origin} 吗？浏览器窗口可能会切到前台。`);
+  }
+  const actions = renderToStaticMarkup(createElement(StoreProvider, null, createElement(PendingApprovalActions, {
+    pending, threadId: "thread-1", onCancelTurn: () => undefined,
+  })));
+  expect(actions).toContain(">拒绝</button>");
+  expect(actions).toContain(">允许一次</button>");
+  expect(actions).not.toContain("始终允许");
 });

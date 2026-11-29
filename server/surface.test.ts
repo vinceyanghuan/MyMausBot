@@ -703,3 +703,13 @@ describe("a thread's own computer", () => {
     expect(plan.note).toMatch(/No computer is mounted instead/);
   });
 });
+
+it("selects ego-lite as the browser on a Mac with its approved tool", () => {
+  for (const browser of [true, false]) {
+    const text = surfacePrompt({ computer: "local", browser, egoLite: true });
+    expect(text).toContain("use the computer tool ego_lite_page by default");
+    expect(text).not.toContain("Web tasks → the built-in browser");
+    expect(text).not.toContain("nothing else works");
+  }
+  expect(surfacePrompt({ computer: "vm", browser: true, egoLite: true })).not.toContain("ego_lite_page");
+});

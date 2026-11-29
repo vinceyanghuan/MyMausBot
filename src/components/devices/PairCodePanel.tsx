@@ -93,13 +93,14 @@ type Scope = "admin" | "client";
  * cancels a code still unused when it closes or a new one replaces it. `advanced` offers a chat-only code (never on a
  * Cloud, where every device is its owner's).
  */
-export function PairCodePanel({ kind, address, onConnected, cloudHome = false, advanced = false }: {
-  kind: "phone" | "computer"; address: string | null; onConnected: () => void; cloudHome?: boolean; advanced?: boolean;
+export function PairCodePanel({ kind, address, useLanOrigin = false, onConnected, cloudHome = false, advanced = false }: {
+  kind: "phone" | "computer"; address: string | null; useLanOrigin?: boolean; onConnected: () => void; cloudHome?: boolean; advanced?: boolean;
 }) {
   const config = useStoreSelector((state) => state.config);
   const { session, pairingCodes } = usePairAccess();
   const [scope, setScope] = useState<Scope>("admin");
   const [offer, setOffer] = useState<PairingOffer | null>(null);
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [connected, setConnected] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -107,29 +108,40 @@ export function PairCodePanel({ kind, address, onConnected, cloudHome = false, a
   const open = useRef<PairingOffer | null>(null);
   const policyBlocked = config?.managedPolicy?.remoteAccess === false ? t("policy.remoteBlocked", { organization: config.managedPolicy.organizationName }) : null;
   const allowed = canPairDevices(session) && pairingCodes === true && !policyBlocked && !(session?.kind === "session" && session.team);
-  const chooseScope = advanced && !cloudHome && kind === "phone";
+  const chooseScope = advanced && !cloudHome && (kind === "phone" || useLanOrigin);
+  const generation = useRef(0);
 
   const create = useCallback(async (asked: Scope = "admin") => {
+    const request = ++generation.current;
     setError(null);
+    setCreating(true);
     setConnected(null);
+    setOffer(null);
     const unused = open.current;
     open.current = null;
     if (unused) void api(`/api/auth/pairing/${encodeURIComponent(unused.id)}`, { method: "DELETE" }).catch(() => {});
     try {
       const before = await api<{ sessions?: Array<{ id: string }> }>("/api/auth/sessions");
+      if (request !== generation.current) return;
       known.current = new Set((before.sessions ?? []).map((one) => one.id));
       const body = await api<PairingOffer>("/api/auth/pairing", { method: "POST", body: JSON.stringify({ scopes: asked === "admin" ? ["admin", "client"] : ["client"] }) });
+      if (request !== generation.current) {
+        void api(`/api/auth/pairing/${encodeURIComponent(body.id)}`, { method: "DELETE" }).catch(() => {});
+        return;
+      }
       open.current = body;
       setOffer(body);
       setNow(Date.now());
     } catch (cause) {
-      setError(t("remote.serverPairing.error", { error: cause instanceof Error ? cause.message : String(cause) }));
+      if (request === generation.current) setError(t("remote.serverPairing.error", { error: cause instanceof Error ? cause.message : String(cause) }));
+    } finally {
+      if (request === generation.current) setCreating(false);
     }
   }, []);
 
   useEffect(() => {
-    if (allowed) void create();
-  }, [allowed, create]);
+    if (allowed && kind === "phone") void create();
+  }, [allowed, create, kind]);
 
   useEffect(() => {
     if (!offer || connected) return;
@@ -155,11 +167,12 @@ export function PairCodePanel({ kind, address, onConnected, cloudHome = false, a
   }, [offer, connected, onConnected]);
 
   useEffect(() => () => {
+    generation.current++;
     const unused = open.current;
     if (unused) void api(`/api/auth/pairing/${encodeURIComponent(unused.id)}`, { method: "DELETE" }).catch(() => {});
   }, []);
 
-  const link = offer ? (kind === "computer" ? computerLink(offer, address) : offer.url ? { link: offer.url, address: "" } : null) : null;
+  const link = offer ? (kind === "computer" ? computerLink(offer, address, useLanOrigin) : offer.url ? { link: offer.url, address: "" } : null) : null;
   const { state: copied, copy } = useCopyFeedback(link?.link ?? "");
 
   if (session?.kind === "session" && session.team && config?.team?.name) {
@@ -170,6 +183,17 @@ export function PairCodePanel({ kind, address, onConnected, cloudHome = false, a
   }
   if (policyBlocked) return <p data-pair-blocked="" className="text-[13px] leading-[18px] text-ink-secondary">{policyBlocked}</p>;
   if (pairingCodes === false) return <p data-pair-blocked="" className="text-[13px] leading-[18px] text-ink-secondary">{t("remote.serverPairing.portalShort")}</p>;
+  const scopeSelect = chooseScope && <Select variant="ghost" value={scope} aria-label={t("remote.serverPairing.title")} data-pair-scope="" disabled={creating}
+    onChange={(event) => { const next: Scope = event.target.value === "client" ? "client" : "admin"; setScope(next); if (kind === "phone") void create(next); }}>
+    <option value="admin">{t("remote.serverPairing.scope.admin")}</option>
+    <option value="client">{t("remote.serverPairing.scope.client")}</option>
+  </Select>;
+  if (kind === "computer" && !offer) return <div className="flex flex-wrap items-center gap-2">
+    {scopeSelect}
+    <button type="button" className="ui-button ui-button-primary" data-create-computer-code="" disabled={!allowed || creating}
+      onClick={() => void create(scope)}>{t(creating ? "remote.serverPairing.creating" : "devices.computers.pairButton")}</button>
+    {error && <p role="alert" className="text-[13px] leading-[18px] text-danger">{error}</p>}
+  </div>;
   if (error) return <p role="alert" className="text-[13px] leading-[18px] text-danger">{error}</p>;
   if (!offer) return <p className="flex items-center gap-2 text-[13px] leading-[18px] text-ink-secondary"><Loader2 size={14} aria-hidden="true" className="motion-safe:animate-spin" />{t("remote.serverPairing.creating")}</p>;
   if (offer.expiresAt <= now && !connected) {
@@ -184,11 +208,7 @@ export function PairCodePanel({ kind, address, onConnected, cloudHome = false, a
       {link && <button type="button" onClick={copy} data-copy-link="" className="ui-button ui-button-sm w-fit">
         {t(copied === "copied" ? "remote.serverPairing.copied" : copied === "failed" ? "common.copyFailed" : "remote.serverPairing.copyLink")}
       </button>}
-      {chooseScope && <Select variant="ghost" value={scope} aria-label={t("remote.serverPairing.title")} data-pair-scope=""
-        onChange={(event) => { const next: Scope = event.target.value === "client" ? "client" : "admin"; setScope(next); void create(next); }}>
-        <option value="admin">{t("remote.serverPairing.scope.admin")}</option>
-        <option value="client">{t("remote.serverPairing.scope.client")}</option>
-      </Select>}
+      {scopeSelect}
       <p className="text-[12px] leading-4 text-ink-secondary">{t(cloudHome ? "phone.pair.cloudPersonal" : "remote.serverPairing.subtitle", { app: productName() })}</p>
       {secretNote && <p data-pair-no-phone-secrets="" className="text-[12px] leading-4 text-ink-secondary">{secretNote}</p>}
       {sameWifiOnlyLink(offer.url) && <p data-pair-same-wifi="" className="text-[12px] leading-4 text-ink-secondary">{t("remote.serverPairing.sameWifiOnly", { app: productName() })}</p>}
@@ -209,7 +229,7 @@ export function PairCodePanel({ kind, address, onConnected, cloudHome = false, a
           {t(copied === "copied" ? "remote.serverPairing.copied" : copied === "failed" ? "common.copyFailed" : "remote.serverPairing.copyLink")}
         </button>
         <p data-pair-send-link="" className="text-[13px] leading-[18px] text-ink-secondary">
-          {address && hostName(link.link) && <>{t("devicesPage.addFlow.linkOpens", { host: hostName(link.link)! })}{" "}</>}{t("devicesPage.addFlow.sendLinkOther")}
+          {address && !useLanOrigin && hostName(link.link) && <>{t("devicesPage.addFlow.linkOpens", { host: hostName(link.link)! })}{" "}</>}{t("devicesPage.addFlow.sendLinkOther")}
         </p>
         <TypeInstead address={link.address} code={offer.code} expiresAt={offer.expiresAt} />
       </>}

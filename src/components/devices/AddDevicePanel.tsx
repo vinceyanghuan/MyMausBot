@@ -11,6 +11,7 @@ import { networkLine, networkShort } from "./device-words";
 import type { SettingsShell } from "../settings/settings-shell";
 import type { NetworkAction } from "./DeviceRows";
 import { CommandRow, PairCodePanel, SERVER_COMMANDS } from "./PairCodePanel";
+import { Select } from "../Select";
 import { StatusMark } from "./device-parts";
 
 const TAILSCALE_GET = "https://tailscale.com/download";
@@ -110,6 +111,7 @@ export interface AddDeviceProps {
   networkAction: NetworkAction | null;
   /** Where another computer on the private network opens this one. */
   tailnetAddress: string | null;
+  lanSharing?: ReactNode;
   start: AddKind | null;
   /** Back to the list; with an id, that new device's row opens. */
   onBack: (opened?: string) => void;
@@ -135,6 +137,7 @@ export interface AddDeviceProps {
  */
 export function AddDevicePanel(props: AddDeviceProps) {
   const { here, cloud, devices, network, networkAction, tailnetAddress, start, onBack, onConnected, phoneSteps, canConnectServer, onGetCloud, onCheck, checking = false, setSub } = props;
+  const [route, setRoute] = useState<"lan" | "tailscale">("lan");
   const [kind, setKind] = useState<AddKind | null>(start);
   // The devices there before this step, read once every source has answered: one that joins after is the new one.
   const [known, setKnown] = useState<ReadonlySet<string> | null>(() => (props.loaded ? new Set(devices.map((device) => device.id)) : null));
@@ -205,17 +208,24 @@ export function AddDevicePanel(props: AddDeviceProps) {
         <div data-add-card="" className={CARD}>
           {joined ? <Connected device={joined} onDone={(id) => onBack(id)} /> : <>
             {kind === "phone" && (phoneSteps ?? <PairCodePanel kind="phone" address={null} onConnected={onConnected} cloudHome={cloud} advanced={props.advanced} />)}
-            {kind === "computer" && (cloud
+            {kind === "computer" && props.lanSharing && <label className="flex flex-wrap items-center gap-2">
+              <span className={BODY}>{t("devices.lan.method")}</span>
+              <Select variant="ghost" value={route} onChange={(event) => setRoute(event.target.value === "lan" ? "lan" : "tailscale")}>
+                <option value="lan">{t("devices.lan.route")}</option>
+                <option value="tailscale">{t("remote.devices.route.tailscale")}</option>
+              </Select>
+            </label>}
+            {kind === "computer" && (props.lanSharing && route === "lan" ? props.lanSharing : cloud
               ? <p className={BODY}>{t("devicesPage.addFlow.computerCloud", { app: productName() })}</p>
               : <Steps>
                 {here && network && <Step n={1} title={t("devicesPage.addFlow.networkFirst")} state={networkReady ? "done" : "now"}>
                   {!networkReady && <>
-                    <p data-add-network-why="" className={BODY}>{t("devicesPage.addFlow.networkWhy", { app: productName() })}</p>
+                    <p data-add-network-why="" className={BODY}>{t(props.lanSharing ? "devices.computers.detail" : "devicesPage.addFlow.networkWhy", { app: productName() })}</p>
                     <NetworkStep network={network} action={stepAction} waiting={Boolean(shared && !tailnetAddress)} onCheck={onCheck} checking={checking} />
                   </>}
                 </Step>}
                 <Step n={here && network ? 2 : 1} title={t(here && network ? "devicesPage.addFlow.installOther" : "devicesPage.addFlow.installStep", { app: productName() })} state={!here || networkReady ? "now" : "later"}>
-                  {here && network && <p data-add-install-why="" className={BODY}>{t("devicesPage.addFlow.installOtherLine")}</p>}
+                  {here && network && <p data-add-install-why="" className={BODY}>{t(props.lanSharing ? "devices.computers.detail" : "devicesPage.addFlow.installOtherLine")}</p>}
                   <span className="flex flex-wrap gap-2">
                     <a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" className="ui-button ui-button-sm w-fit">{t("computerAsk.action.getApp", { app: productName() })}</a>
                     {here && network && <a href={TAILSCALE_GET} target="_blank" rel="noreferrer" className="ui-button ui-button-sm w-fit">{t("remote.tailscale.getIt")}</a>}

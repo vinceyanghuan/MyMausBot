@@ -11,6 +11,7 @@ import type { CompanionState } from "./PhoneSetupFlow";
 const f = vi.hoisted(() => ({ here: true, state: null as object | null, act: null as unknown }));
 vi.mock("@/lib/companion-bridge", () => ({ pageIsThisComputer: () => f.here }));
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: { config: {} }, dispatch: () => {} }), api: async () => ({}) }));
+vi.mock("./devices/PairCodePanel", () => ({ usePairAccess: () => ({ session: { kind: "loopback" }, pairingCodes: true }) }));
 vi.mock("./ServerPairingCard", async () => {
   const { createElement: h } = await import("react");
   return { ServerPairingCard: (props: { forComputer?: boolean }) => h("div", { "data-pairing-card": props.forComputer ? "computer" : "phone" }) };
@@ -50,7 +51,7 @@ afterEach(() => {
 
 async function show(row: Message = message) {
   flushSync(() => root.render(createElement(RichMessageRow, { botId: "kiwi", botName: "Kiwi", threadId: "t-kiwi", message: row })));
-  await vi.waitFor(() => expect(host.querySelector("[data-settings-card] [data-route-row], [data-settings-card-elsewhere], p")).not.toBeNull());
+  await vi.waitFor(() => expect(host.querySelector("[data-settings-card] [data-route-row], [data-settings-card-elsewhere], p")).not.toBeNull(), { timeout: 5000 });
   return host;
 }
 const rowOf = (within: ParentNode) => within.querySelector('[data-settings-block="computers"]');

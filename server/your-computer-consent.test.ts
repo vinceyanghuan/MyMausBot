@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { claimWithYourComputerConsent, yourComputerCallFrom, YourComputerDeclined } from "./your-computer-consent.ts";
+import { Store } from "./store.ts";
+import { askToUseYourComputer, claimWithYourComputerConsent, resolveYourComputerAsk, yourComputerCallFrom, YourComputerDeclined } from "./your-computer-consent.ts";
 
 describe("claimWithYourComputerConsent", () => {
   const run = (levels: boolean[], answer: "allow" | "deny" = "allow") => {
@@ -43,5 +44,38 @@ describe("what a call on the person's computer asks about", () => {
     expect(yourComputerCallFrom(new URLSearchParams("files=1&app=Chrome"))).toEqual({ files: true });
     expect(yourComputerCallFrom(new URLSearchParams("files=yes&app=Chrome"))).toEqual({ app: "Chrome" });
     expect(yourComputerCallFrom(new URLSearchParams(""))).toBeUndefined();
+  });
+});
+
+describe("ego-lite site permission", () => {
+  const origin = "https://portal.example:8443";
+  it.each(["allow", "deny"] as const)("persists the site card and honors %s", async answer => {
+    const store = new Store(() => ({ instanceId: "claude", model: "fixture" }));
+    const bot = store.createBot({ name: "Mochi" });
+    const notify = vi.fn();
+    const approval = askToUseYourComputer({ store, notify }, bot, { threadId: bot.threadId, generation: "one" }, { egoOrigin: origin });
+    const card = store.messagesFor(bot.threadId).at(-1)!.card!;
+    expect(card.yourComputer).toEqual({ egoOrigin: origin });
+    expect(card.title).toContain(origin);
+    expect(card.title).toMatch(/this turn only.*foreground/);
+    expect(card.subtitle).toContain("deny this request");
+    expect(card.options).toEqual(["Allow once", "Deny"]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: card.title }));
+    expect(resolveYourComputerAsk(card.requestId!, answer)).toBe(true);
+    if (answer === "deny") await expect(approval).rejects.toBeInstanceOf(YourComputerDeclined);
+    else await expect(approval).resolves.toBeUndefined();
+    expect(store.messagesFor(bot.threadId).at(-1)!.card!.answered).toBe(answer);
+    expect(resolveYourComputerAsk(card.requestId!, "allow")).toBe(false);
+  });
+
+  it("rejects invalid origins before offering any computer permission", async () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "fixture" }));
+    const bot = store.createBot({ name: "Mochi" });
+    const messages = store.messagesFor(bot.threadId).length;
+    for (const egoOrigin of ["https://example.com/login", "https://person@example.com", "https://example.com?q=1", "file://", "null", ""]) {
+      await expect(askToUseYourComputer({ store }, bot, { threadId: bot.threadId, generation: "one" }, { egoOrigin }))
+        .rejects.toBeInstanceOf(YourComputerDeclined);
+    }
+    expect(store.messagesFor(bot.threadId)).toHaveLength(messages);
   });
 });

@@ -960,6 +960,8 @@
   "approval.action.enable": "켜기",
   "approval.action.confirm": "확인",
   "approval.action.allowOnce": "한 번만 허용",
+  "approval.yourComputer.egoSite": "이번 턴에만 ego-lite가 {origin} 사이트를 사용하도록 허용할까요? 브라우저 창이 앞으로 나올 수 있습니다.",
+  "approval.yourComputer.egoDetail": "이 요청을 거부하거나 언제든지 직접 제어할 수 있습니다.",
   "approval.yourComputer.browserSite": "{site}에 로그인된 {app}을(를) 써야 해요. 한 번만 허용할까요?",
   "approval.yourComputer.browser": "로그인된 {app}을(를) 써야 해요. 한 번만 허용할까요?",
   "approval.yourComputer.site": "{site}에 로그인된 브라우저를 써야 해요. 한 번만 허용할까요?",

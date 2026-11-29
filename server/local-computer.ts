@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { egoLiteAvailable } from "./ego-lite-page.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 
 export const REQUIRED_LINUX_TOOLS = ["click", "get_window_state", "list_apps", "type_text"];
@@ -42,6 +43,7 @@ export function gatedLocalComputer(
       OMB_CUA_COMMAND: connection.command,
       OMB_CUA_ARGS: JSON.stringify(connection.args),
       OMB_CUA_PLATFORM: connection.platform,
+      ...(connection.platform === "darwin" && egoLiteAvailable() ? { OMB_EGO_LITE: "1" } : {}),
       OMB_CONTROL_URL: control.url,
       OMB_CONTROL_TOKEN: control.token,
       OMB_COMPUTER_JOURNAL: journal ? "1" : "0",

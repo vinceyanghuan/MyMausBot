@@ -198,6 +198,47 @@ describe("lazy host claim and pin on use (issue #1650)", () => {
     await idle(claimer.id, claimTask.threadId);
   });
 
+  it.runIf(process.platform === "darwin")("binds ego-lite approval to the live Mac seat and invalidates it after takeover", async () => {
+    await start();
+    const { bot } = await apiOk("POST", "/api/bots", { name: "Browser QA", settings: { approvalMode: ASKS } });
+    const { task } = await apiOk("POST", `/api/bots/${bot.id}/tasks`, {});
+    resetTurn();
+    await apiOk("POST", `/api/bots/${bot.id}/messages`, { text: "Work slowly.", threadId: task.threadId });
+    const computer = mountedComputer(await dumpFor(bot.id));
+    const client = createControlClient({ url: computer.env.OMB_CONTROL_URL, token: computer.env.OMB_CONTROL_TOKEN });
+    const site = { egoOrigin: "https://example.org" };
+    const probe = () => client.state(true, { ...site, egoWatch: "1" });
+    expect((await probe()).held).toBe(true);
+    expect((await withAnswer(base, task.threadId, gate(computer))).held).toBe(false);
+    expect((await probe()).held).toBe(true);
+    expect((await withAnswer(base, task.threadId, client.state(true, site))).held).toBe(false);
+    expect((await probe()).held).toBe(false);
+    await apiOk("POST", `/api/bots/${bot.id}/computer/control`, { action: "take" });
+    expect((await probe()).held).toBe(true);
+    await apiOk("POST", `/api/bots/${bot.id}/computer/control`, { action: "release" });
+    expect((await probe()).held).toBe(true);
+    expect((await withAnswer(base, task.threadId, client.state(true, site), "deny")).held).toBe(true);
+    expect((await probe()).held).toBe(true);
+    writeFileSync(finishFile, "finish");
+    await idle(bot.id, task.threadId);
+  });
+
+  it.runIf(process.platform === "darwin")("stops an approved ego-lite Auto turn when Works on becomes Off", async () => {
+    await start();
+    const { bot } = await apiOk("POST", "/api/bots", { name: "Auto browser QA", settings: { approvalMode: ASKS } });
+    const { task } = await apiOk("POST", `/api/bots/${bot.id}/tasks`, {});
+    resetTurn();
+    await apiOk("POST", `/api/bots/${bot.id}/messages`, { text: "Work slowly.", threadId: task.threadId });
+    const computer = mountedComputer(await dumpFor(bot.id));
+    const client = createControlClient({ url: computer.env.OMB_CONTROL_URL, token: computer.env.OMB_CONTROL_TOKEN });
+    expect((await withAnswer(base, task.threadId, gate(computer))).held).toBe(false);
+    const site = { egoOrigin: "http://localhost:8081" };
+    expect((await withAnswer(base, task.threadId, client.state(true, site))).held).toBe(false);
+    await apiOk("PATCH", `/api/bots/${bot.id}`, { computer: "off" });
+    expect((await client.state(true, { ...site, egoWatch: "1" })).held).toBe(true);
+    expect((await client.state(true, site)).held).toBe(true);
+  });
+
   itAutoHost("claims the seat and records the pin on the first screen tool call", async () => {
     await start();
     const { bot } = await apiOk("POST", "/api/bots", { name: "Host Screen Bot", settings: { approvalMode: ASKS } });

@@ -5594,6 +5594,8 @@
   "chat.setupCard.inbox": "Correo, calendario y mensajes",
   "chat.setupCard.errands": "Reservas, compras y recados",
   "chat.setupCard.data": "Datos, hojas de cálculo e informes",
+  "approval.yourComputer.egoSite": "¿Permites que ego-lite use {origin} solo durante este turno? Su ventana podría pasar a primer plano.",
+  "approval.yourComputer.egoDetail": "Puedes rechazar la solicitud o tomar el control en cualquier momento.",
   "approval.yourComputer.browserSite": "Necesito usar tu {app}, donde tienes la sesión iniciada en {site}. ¿Lo permites una vez?",
   "approval.yourComputer.browser": "Necesito usar tu {app}, donde tienes la sesión iniciada. ¿Lo permites una vez?",
   "approval.yourComputer.site": "Necesito usar tu navegador, donde tienes la sesión iniciada en {site}. ¿Lo permites una vez?",

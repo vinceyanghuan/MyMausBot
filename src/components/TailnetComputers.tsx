@@ -4,6 +4,8 @@ import type { TailnetShareState } from "../lib/companion-types";
 import { usePhoneSetupController, type CompanionState, type PhoneSetupController } from "./PhoneSetupFlow";
 import { deriveTailscalePairingStatus, type TailscalePairingStatus } from "./PhoneDevicesSection";
 import { useStore } from "@/state/store";
+import { computerSharingAccess, LanComputerSharing, localLanShare } from "./devices/LanComputerSharing";
+import { usePairAccess } from "./devices/PairCodePanel";
 import { ServerPairingCard } from "./ServerPairingCard";
 import { SettingRow, SettingsGroup, SettingsRows, Switch } from "./SettingsPrimitives";
 
@@ -21,7 +23,7 @@ function tailscaleTrouble(status: TailscalePairingStatus): string | null {
 }
 
 /** Your other computers: lets them open this one over Tailscale, and makes them a pairing link. */
-export function TailnetComputers({ c, state, blocked, simple, status }: { c: PhoneSetupController; state: CompanionState; blocked: string | null; simple: boolean; status: TailscalePairingStatus }) {
+export function TailnetComputers({ c, state, blocked, simple, status, mayManage = true }: { mayManage?: boolean; c: PhoneSetupController; state: CompanionState; blocked: string | null; simple: boolean; status: TailscalePairingStatus }) {
   const on = state.routes?.tailscale?.on === true && state.routes.tailscale.computers === true;
   const trouble = tailscaleTrouble(status);
   // On with nothing answering: Tailscale's own reason says what to fix; "isn't connected yet" is only for when it gives none.
@@ -35,22 +37,26 @@ export function TailnetComputers({ c, state, blocked, simple, status }: { c: Pho
             message={line || trouble || blocked ? <span data-tailnet-share={line ? "" : undefined} data-tailnet-trouble={!line && trouble ? status.kind : undefined} className="break-words" aria-live="polite">{line ?? trouble ?? blocked}</span> : undefined}>
             <span data-route-row="tailscale-computers" className="contents">
               {!on && status.kind === "not-installed" && <a href="https://tailscale.com/download" target="_blank" rel="noreferrer" className="ui-button">{t("remote.tailscale.getIt")}</a>}
-              <Switch checked={on} aria-label={t("devices.computers.title")} disabled={c.busy || c.accountBusy || (Boolean(blocked) && !on)} title={blocked ?? undefined}
+              <Switch checked={on} aria-label={t("devices.computers.title")} disabled={!mayManage || c.busy || c.accountBusy || (Boolean(blocked) && !on)} title={blocked ?? undefined}
                 onClick={() => void c.act((companion) => companion.setTailscaleComputers?.(!on) ?? companion.state())} />
             </span>
           </SettingRow>
         </SettingsRows>
       </SettingsGroup>
-      {address && <ServerPairingCard simple={simple} reveal={false} forComputer address={address} />}
+      {address && mayManage && !blocked && <ServerPairingCard simple={simple} reveal={false} forComputer address={address} />}
     </>
   );
 }
 
 /** The same row wherever it is shown outside its Settings page: its own link to the app, the organization's policy and Tailscale's state. */
 export function OtherComputersSetting({ simple = true }: { simple?: boolean }) {
-  const c = usePhoneSetupController(useStore().state.config?.profile?.email);
-  const policy = useStore().state.config?.managedPolicy;
+  const config = useStore().state.config;
+  const c = usePhoneSetupController(config?.profile?.email);
+  const access = computerSharingAccess(config, usePairAccess());
   if (!c.state) return null;
-  const blocked = policy?.remoteAccess === false ? t("policy.managedBy", { organization: policy.organizationName }) : null;
-  return <TailnetComputers c={c} state={c.state} blocked={blocked} simple={simple} status={deriveTailscalePairingStatus(c.state)} />;
+  const share = localLanShare(c.state);
+  return <>
+    {share && <LanComputerSharing share={share} controller={c} advanced={!simple} {...access} />}
+    <TailnetComputers c={c} state={c.state} {...access} simple={simple} status={deriveTailscalePairingStatus(c.state)} />
+  </>;
 }

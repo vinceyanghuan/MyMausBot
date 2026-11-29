@@ -8,7 +8,8 @@ import type { CompanionState } from "@/lib/companion-types";
 import { setLocale } from "@/lib/i18n";
 import { takePhonePairingRequest } from "@/lib/phone-pairing";
 import { forgetSharedSession } from "@/lib/session-reuse";
-import { initialState, StoreContext } from "@/state/store";
+import { SettingsCard } from "../../SettingsCard";
+import { initialState, StoreContext, type Message } from "@/state/store";
 import { fullContext, resolveSettingsTarget, searchSettings } from "../settings-index";
 import { SettingsShellContext, type SettingsShell } from "../settings-shell";
 import { setDevicesSignal, useDevicesSignal } from "../devices-signal";
@@ -664,6 +665,8 @@ describe("Add a device, in the page", () => {
     await render();
     await click("[data-network-action]");
     await click("[data-add-group=computers]");
+    expect(requests).not.toContain("POST /api/auth/pairing");
+    await click("[data-create-computer-code]");
     expect(requests).toContain("POST /api/auth/pairing");
     expect($("[data-pair-link]")?.getAttribute("data-pair-link")).toBe("http://ada.tail1.ts.net:8799/pair#code=7KQ2-M9XD-H4TP");
     expect($("[data-pairing-code]")?.textContent).toBe("7KQ2-M9XD-H4TP");
@@ -686,6 +689,8 @@ describe("Add a device, in the page", () => {
     await render();
     await click("[data-network-action]");
     await click("[data-add-group=computers]");
+    expect(requests).not.toContain("POST /api/auth/pairing");
+    await click("[data-create-computer-code]");
     await click("[data-add-back]");
     expect(requests).toContain("DELETE /api/auth/pairing/p1");
   });
@@ -1138,6 +1143,8 @@ describe("Add a computer's words", () => {
     await render();
     await click("[data-network-action]");
     await click("[data-add-group=computers]");
+    expect(requests).not.toContain("POST /api/auth/pairing");
+    await click("[data-create-computer-code]");
     const panel = $("[data-pair-panel=computer]")!;
     expect(panel.textContent).toContain("choose ＋ then Connect to another computer, and paste this link.");
     expect(panel.textContent).not.toContain("connects computers too");
@@ -1160,6 +1167,8 @@ describe("Add a computer's words", () => {
     await render();
     await click("[data-network-action]");
     await click("[data-add-group=computers]");
+    expect(requests).not.toContain("POST /api/auth/pairing");
+    await click("[data-create-computer-code]");
     expect([...document.querySelectorAll("[data-step]")].map((step) => step.getAttribute("data-step-state"))).toEqual(["done", "now", "now"]);
     expect($("[data-step='2']")?.textContent).toContain("On the other computer, install MausBot and Tailscale");
     expect($("[data-add-install-why]")?.textContent).toContain("another computer reaches this one only through Tailscale");
@@ -1398,5 +1407,184 @@ describe("the map above the list", () => {
     expect($("[data-settings-block=map]")).toBeNull();
     expect($("[data-map-node]")).toBeNull();
     expect($("[data-device-node='place:vps']")).not.toBeNull();
+  });
+});
+
+describe("local desktop LAN computer sharing", () => {
+  const origin = "http://192.168.8.16:8799";
+  const code = "7KQ2-M9XD-H4TP";
+  const toggle = "[data-lan-sharing] [role=switch]";
+  function installLan(share = { on: false, origin: null, error: null } as NonNullable<CompanionState["lanShare"]>) {
+    companion = { ...companion, lanShare: share };
+    bridge.setLanComputers = vi.fn(async (on: boolean) => {
+      companion = { ...companion, lanShare: { on, origin: on ? origin : null, error: null } };
+      return companion;
+    });
+    const fetchFixture = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      if (new URL(input, origin).pathname === "/api/auth/pairing" && init?.method === "POST") {
+        requests.push(`POST /api/auth/pairing ${init.body}`);
+        return Response.json({ id: "lan-code", code, expiresAt: Date.now() + 600_000, url: "https://garage.tail1234.ts.net/pair#code=wrong", hint: null });
+      }
+      return fetchFixture(input, init);
+    }));
+  }
+
+  it("shares from the list, copies the explicit LAN origin with the issued code and turns the listener off", async () => {
+    installLan();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    await render({ advanced: true });
+    expect($(toggle)?.getAttribute("aria-checked")).toBe("false");
+    expect($("[data-lan-sharing]")?.textContent).toContain("unencrypted HTTP");
+    expect($("[data-lan-sharing]")?.textContent).toContain("local network you trust");
+    await click(toggle);
+    expect(bridge.setLanComputers).toHaveBeenCalledWith(true);
+    expect($(toggle)?.getAttribute("aria-checked")).toBe("true");
+    expect(requests.some((request) => request.startsWith("POST /api/auth/pairing"))).toBe(false);
+    expect($("[data-pairing-code], [data-copy-link]")).toBeNull();
+    const scope = $<HTMLSelectElement>("[data-lan-sharing] select")!;
+    await act(async () => { scope.value = "client"; scope.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("[data-lan-sharing] [data-settings-drop]");
+    expect(requests).toContain('POST /api/auth/pairing {"scopes":["client"]}');
+    expect($("[data-pairing-address]")?.textContent).toBe(origin);
+    await click("[data-copy-link]");
+    expect(writeText).toHaveBeenCalledWith(`${origin}/pair#code=${code}`);
+    const done = [...document.querySelectorAll<HTMLButtonElement>("[data-pair-dialog] button")].find((button) => button.textContent === "Done")!;
+    await act(async () => done.click());
+    await click(toggle);
+    expect(bridge.setLanComputers).toHaveBeenLastCalledWith(false);
+    expect($("[data-lan-sharing] [data-settings-drop]")).toBeNull();
+    expect(bridge.setTailscaleComputers).not.toHaveBeenCalled();
+    writeText.mockRestore();
+  });
+
+  it("adds a computer over LAN without Tailscale and still offers the original Tailscale steps", async () => {
+    installLan();
+    await render();
+    await click("[data-add-device]");
+    await click("[data-add-kind=computer]");
+    expect($("[data-add-network]")).toBeNull();
+    expect($("[data-add-panel] a[href*='tailscale.com']")).toBeNull();
+    await click(toggle);
+    expect(requests.some((request) => request.startsWith("POST /api/auth/pairing"))).toBe(false);
+    expect($("[data-pairing-code], [data-pair-link]")).toBeNull();
+    await click("[data-create-computer-code]");
+    expect($("[data-pair-link]")?.getAttribute("data-pair-link")).toBe(`${origin}/pair#code=${code}`);
+    expect($("[data-pairing-address]")?.textContent).toBe(origin);
+    expect(requests).toContain('POST /api/auth/pairing {"scopes":["admin","client"]}');
+    const route = $<HTMLSelectElement>("[data-add-card] select")!;
+    await act(async () => { route.value = "tailscale"; route.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+    expect($("[data-add-network]")).not.toBeNull();
+    expect(requests).toContain("DELETE /api/auth/pairing/lan-code");
+    expect(bridge.setTailscaleComputers).not.toHaveBeenCalled();
+    expect(bridge.setLanComputers).toHaveBeenCalledTimes(1);
+  });
+
+  async function showOtherComputersCard() {
+    const message = { settingsCard: { id: "other-computers" } } as Message;
+    const state = { ...initialState, config: config as never };
+    await act(async () => root.render(createElement(StoreContext.Provider, { value: { state, dispatch: vi.fn() } as never },
+      createElement(SettingsCard, { message }))));
+    await vi.waitFor(async () => {
+      await settle();
+      expect($("[data-lan-sharing], [data-settings-card-elsewhere]")).not.toBeNull();
+    }, { timeout: 5000 });
+  }
+
+  it("opens the real chat settings card with both routes and issues a LAN code only on request", async () => {
+    installLan();
+    await showOtherComputersCard();
+    expect($("[data-settings-card=other-computers] [data-route-row=tailscale-computers]")).not.toBeNull();
+    await click(toggle);
+    expect(bridge.setLanComputers).toHaveBeenCalledWith(true);
+    expect($("[data-pair-dialog], [data-pairing-code], [data-copy-link]")).toBeNull();
+    expect(requests.some((request) => request.startsWith("POST /api/auth/pairing"))).toBe(false);
+    await click("[data-lan-sharing] [data-settings-drop]");
+    expect($("[data-pairing-address]")?.textContent).toBe(origin);
+    expect($("[data-pairing-code]")?.textContent).toBe(code);
+    expect(requests).toContain('POST /api/auth/pairing {"scopes":["admin","client"]}');
+  });
+
+  it.each(["policy", "chat-only", "remote"])("keeps the chat settings card gated for %s even with sharing already on", async (restriction) => {
+    installLan({ on: true, origin, error: null });
+    if (restriction === "policy") config = { ...config, managedPolicy: { remoteAccess: false, organizationName: "Acme" } };
+    if (restriction === "chat-only") session = { kind: "session", id: "chat", scopes: ["client"] };
+    if (restriction === "remote") Object.assign(window.ogb!, { remoteClient: { active: true } });
+    await showOtherComputersCard();
+    expect($("[data-settings-drop], [data-pairing-code], [data-copy-link]")).toBeNull();
+    expect(requests.some((request) => request.startsWith("POST /api/auth/pairing"))).toBe(false);
+    if (restriction === "remote") expect($(toggle)).toBeNull();
+    else if (restriction === "chat-only") expect($<HTMLButtonElement>(toggle)?.disabled).toBe(true);
+    else {
+      expect($("[data-lan-sharing]")?.textContent).toContain("Acme");
+      await click(toggle);
+      expect(bridge.setLanComputers).toHaveBeenCalledWith(false);
+      expect($<HTMLButtonElement>(toggle)?.disabled).toBe(true);
+    }
+  });
+
+  it.each(["add", "share"])("revokes a late LAN pairing reply after leaving the %s flow", async (flow) => {
+    installLan({ on: true, origin, error: null });
+    const original = globalThis.fetch;
+    let resolveOffer!: (response: Response) => void;
+    const offer = new Promise<Response>((resolve) => { resolveOffer = resolve; });
+    const post = vi.fn(() => offer);
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => new URL(input, origin).pathname === "/api/auth/pairing" && init?.method === "POST"
+      ? post() : original(input, init));
+    await render();
+    await click(flow === "add" ? "[data-add-group=computers]" : "[data-lan-sharing] [data-settings-drop]");
+    if (flow === "add") {
+      expect(post).not.toHaveBeenCalled();
+      await click("[data-create-computer-code]");
+    }
+    expect(post).toHaveBeenCalledOnce();
+    await click(flow === "add" ? "[data-add-back]" : toggle);
+    await act(async () => resolveOffer(Response.json({ id: "late", code, expiresAt: NOW + 600_000, url: null })));
+    await settle();
+    expect(requests).toContain("DELETE /api/auth/pairing/late");
+  });
+
+  it.each([
+    { on: true, origin: null, error: null, message: "Waiting for a local network address." },
+    { on: true, origin, error: "Address in use", message: "Address in use" },
+    { on: true, origin: "https://public.example", error: null, message: "Waiting for a local network address." },
+  ])("withholds pairing until the listener has a usable LAN origin ($message)", async ({ message, ...share }) => {
+    installLan(share);
+    await render();
+    await click("[data-add-group=computers]");
+    expect($("[data-lan-sharing]")?.textContent).toContain(message);
+    expect(requests.some((request) => request.startsWith("POST /api/auth/pairing"))).toBe(false);
+  });
+
+  it.each(["policy", "chat-only", "team", "portal"])("honors %s before allowing LAN sharing or issuing a code", async (restriction) => {
+    installLan();
+    if (restriction === "policy") config = { ...config, managedPolicy: { remoteAccess: false, organizationName: "Acme" } };
+    if (restriction === "chat-only") session = { kind: "session", id: "chat", scopes: ["client"] };
+    if (restriction === "team") session = { kind: "session", id: "member", scopes: ["admin"], team: { id: "t", name: "Team", role: "admin" } };
+    if (restriction === "portal") {
+      const previous = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => new URL(input, origin).pathname === "/api/config"
+        ? Response.json({ membership: { pairingCodes: false } }) : previous(input, init));
+    }
+    await render();
+    await click("[data-add-group=computers]");
+    expect($<HTMLButtonElement>(toggle)?.disabled).toBe(true);
+    await click(toggle);
+    expect(bridge.setLanComputers).not.toHaveBeenCalled();
+    expect(requests.some((request) => request.startsWith("POST /api/auth/pairing"))).toBe(false);
+  });
+
+  it.each(["browser", "remote", "client", "old-method", "old-state"])("hides the LAN entry on %s", async (surface) => {
+    installLan();
+    if (surface === "browser") delete (window as { ogb?: unknown }).ogb;
+    if (surface === "old-method") delete bridge.setLanComputers;
+    if (surface === "old-state") delete companion.lanShare;
+    await render({ here: surface !== "remote", client: surface === "client" });
+    expect($(toggle)).toBeNull();
+    await click("[data-add-group=computers]");
+    expect($("[data-lan-sharing]")).toBeNull();
+    expect($("option[value=lan]")).toBeNull();
+    expect(requests.some((request) => request.startsWith("POST /api/auth/pairing"))).toBe(false);
   });
 });

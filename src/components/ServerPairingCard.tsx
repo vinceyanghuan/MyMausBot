@@ -18,7 +18,7 @@ import { Select } from "./Select";
 import { cn } from "@/lib/cn";
 import { TeamPhoneCard } from "./TeamPhoneCard";
 import { ComputerNameRow } from "./ComputerNameRow";
-import { isPrivateHost, serverTransport } from "../../electron/server-address.mjs";
+import { isPrivateHost, pairingPageUrl, serverTransport } from "../../electron/server-address.mjs";
 
 export interface PairingOffer {
   id: string;
@@ -72,9 +72,10 @@ export function sameWifiOnlyLink(url: string | null): boolean {
   }
 }
 
-/** The link another computer pastes into Connect to another computer, and the address it names: the server's own link, else one made from the shared address. */
-export function computerLink(offer: Pick<PairingOffer, "url" | "code">, address: string | null): { link: string; address: string } | null {
-  const link = offer.url ?? (address ? `${address}/pair#code=${offer.code}` : null);
+/** The link another computer pastes into Connect to another computer, and the address it names: LAN sharing always uses its selected origin and the issued code. */
+export function computerLink(offer: Pick<PairingOffer, "url" | "code">, address: string | null, useLanOrigin = false): { link: string; address: string } | null {
+  const fromAddress = address ? pairingPageUrl(address, offer.code) : null;
+  const link = useLanOrigin ? fromAddress : offer.url ?? fromAddress;
   if (!link) return null;
   try {
     return { link, address: new URL(link).origin };
@@ -88,7 +89,7 @@ export function shownDevices(devices: PairedDevice[], cloudHome: boolean): Paire
 }
 
 
-export function ServerPairingCard({ initialSession = null, initialPairingCodes = true, cloudHome = false, focusRequest = 0, team, teamPhoneBlocked = null, simple = false, reveal = true, placeName = "", forComputer = false, address = null }: { placeName?: string; /** True under "Your other computers": the code is for another computer, not a phone. */ forComputer?: boolean; /** Where another computer reaches this one, shown beside its code. */ address?: string | null; initialSession?: SessionState | null; initialPairingCodes?: boolean; cloudHome?: boolean; focusRequest?: number; team?: string; teamPhoneBlocked?: string | null; simple?: boolean; /** False where another pairing flow owns the page's focus. */ reveal?: boolean }) {
+export function ServerPairingCard({ initialSession = null, initialPairingCodes = true, cloudHome = false, focusRequest = 0, team, teamPhoneBlocked = null, simple = false, reveal = true, placeName = "", forComputer = false, address = null, useLanOrigin = false }: { placeName?: string; /** True under "Your other computers": the code is for another computer, not a phone. */ forComputer?: boolean; /** Where another computer reaches this one, shown beside its code. */ address?: string | null; useLanOrigin?: boolean; initialSession?: SessionState | null; initialPairingCodes?: boolean; cloudHome?: boolean; focusRequest?: number; team?: string; teamPhoneBlocked?: string | null; simple?: boolean; /** False where another pairing flow owns the page's focus. */ reveal?: boolean }) {
   const [session, setSession] = useState<SessionState | null>(initialSession);
   const [pairingCodes, setPairingCodes] = useState(initialPairingCodes);
   const [computerName, setComputerName] = useState<string | null>(null);
@@ -116,7 +117,7 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
   useEffect(() => {
     void readSharedSessionState().then((state) => {
       setSession(state);
-      if (canPairDevices(state)) void loadDevices();
+      if (!useLanOrigin && canPairDevices(state)) void loadDevices();
       if (state.kind === "loopback" || state.kind === "session") {
         void api("/api/config").then((config) => {
           setPairingCodes(readMembership(config).pairingCodes);
@@ -124,7 +125,7 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
         }).catch(() => {});
       }
     });
-  }, []);
+  }, [useLanOrigin]);
 
   useEffect(() => {
     if (!focusRequest) revealed.current = 0;
@@ -174,6 +175,10 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
     setCopied("idle");
     try {
       const body: PairingOffer = await api("/api/auth/pairing", { method: "POST", body: JSON.stringify({ scopes: scope === "admin" || cloudHome ? ["admin", "client"] : ["client"] }) });
+      if (useLanOrigin && !root.current) {
+        await api(`/api/auth/pairing/${encodeURIComponent(body.id)}`, { method: "DELETE" });
+        return;
+      }
       setOffer(body);
       setNow(Date.now());
     } catch (e) {
@@ -193,8 +198,8 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
     }
   }
 
-  const forOtherComputer = forComputer && offer ? computerLink(offer, address) : null;
-  const link = forOtherComputer?.link ?? offer?.url ?? null;
+  const forOtherComputer = forComputer && offer ? computerLink(offer, address, useLanOrigin) : null;
+  const link = forOtherComputer?.link ?? (useLanOrigin ? null : offer?.url ?? null);
   async function copyLink() {
     if (!link) return;
     const result = await copyText(link);
@@ -274,7 +279,7 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
       <option value="client">{t("remote.serverPairing.scope.client")}</option>
     </Select>
   ) : null;
-  const nameRow = !simple && pairingCodes && !cloudHome && computerName !== null
+  const nameRow = !useLanOrigin && !simple && pairingCodes && !cloudHome && computerName !== null
     ? <SettingsRows><ComputerNameRow saved={computerName} onSaved={setComputerName} className="px-4 py-3" /></SettingsRows> : null;
   const pairRow = forComputer ? (
     <SettingRow title={t("devices.computers.pairTitle")} subtitle={t("devices.computers.pairLine")} message={pairingCodes ? undefined : t("remote.serverPairing.portalShort")}>

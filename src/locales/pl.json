@@ -6328,6 +6328,8 @@
   "inbox.youReplied": "Twoja odpowiedź",
   "sidebar.people.mention": "Napisz do: {name}",
   "helperIntro.watch": "Pilnuję też Twojego dnia i wysyłam Ci krótkie podsumowanie.",
+  "approval.yourComputer.egoSite": "Zezwolić ego-lite na korzystanie z {origin} tylko w tej turze? Okno przeglądarki może pojawić się na pierwszym planie.",
+  "approval.yourComputer.egoDetail": "Możesz odrzucić tę prośbę lub w dowolnej chwili przejąć kontrolę.",
   "approval.yourComputer.browserSite": "Muszę użyć aplikacji {app}, w której jesteś zalogowany na {site}. Zezwolić raz?",
   "approval.yourComputer.browser": "Muszę użyć aplikacji {app}, w której jesteś zalogowany. Zezwolić raz?",
   "approval.yourComputer.site": "Muszę użyć twojej przeglądarki, w której jesteś zalogowany na {site}. Zezwolić raz?",

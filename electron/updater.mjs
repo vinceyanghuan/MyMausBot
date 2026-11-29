@@ -1,3 +1,4 @@
+import { localClient } from "./local-client.mjs";
 // macOS auto-update requires a signed app, so this runs only when packaged. electron-updater is vendored
 // because the packaged app ships no node_modules.
 import { app, clipboard, ipcMain } from "electron";
@@ -208,7 +209,7 @@ export function attachUpdaterWindow(mainWindow) {
 
 /** `signals` (quietSignals): what tells a quiet moment; without them a downloaded update installs only on Restart or quit. */
 export function startUpdater(signals = null) {
-  if (!app.isPackaged) {
+  if (localClient || !app.isPackaged) {
     updaterCoordinator = null;
     setState({ status: "idle" });
     return;

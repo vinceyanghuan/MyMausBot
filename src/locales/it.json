@@ -1282,6 +1282,8 @@
   "approval.action.enable": "Attiva",
   "approval.action.confirm": "Conferma",
   "approval.action.allowOnce": "Consenti una volta",
+  "approval.yourComputer.egoSite": "Consenti a ego-lite di usare {origin} solo per questo turno? La sua finestra potrebbe passare in primo piano.",
+  "approval.yourComputer.egoDetail": "Puoi rifiutare la richiesta o prendere il controllo in qualsiasi momento.",
   "approval.yourComputer.browserSite": "Devo usare il tuo {app}, dove hai effettuato l'accesso a {site}. Consenti una volta?",
   "approval.yourComputer.browser": "Devo usare il tuo {app}, dove hai effettuato l'accesso. Consenti una volta?",
   "approval.yourComputer.site": "Devo usare il tuo browser, dove hai effettuato l'accesso a {site}. Consenti una volta?",

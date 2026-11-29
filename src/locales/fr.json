@@ -2680,6 +2680,8 @@
   "newBot.failed": "Impossible de créer le nouveau bot : {error}",
   "newBot.startsOnAsk": "{name} demandera avant d'agir. Pour qu'il agisse seul sur cet ordinateur, choisissez « Approuver à ma place » dans ses réglages.",
   "automations.firstRun": "Première exécution {when}",
+  "approval.yourComputer.egoSite": "Autoriser ego-lite à utiliser {origin} pour ce tour uniquement ? Sa fenêtre peut passer au premier plan.",
+  "approval.yourComputer.egoDetail": "Vous pouvez refuser cette demande ou reprendre le contrôle à tout moment.",
   "approval.yourComputer.browserSite": "J'ai besoin d'utiliser votre {app}, où vous êtes connecté à {site}. Autoriser une fois ?",
   "approval.yourComputer.browser": "J'ai besoin d'utiliser votre {app}, où vous êtes connecté. Autoriser une fois ?",
   "approval.yourComputer.site": "J'ai besoin d'utiliser votre navigateur, où vous êtes connecté à {site}. Autoriser une fois ?",

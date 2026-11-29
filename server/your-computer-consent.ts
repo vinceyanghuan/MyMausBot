@@ -77,7 +77,10 @@ export function askToUseYourComputer(
   call?: YourComputerCall,
 ): Promise<void> {
   const { store } = bus;
-  const { key, params } = yourComputerQuestion(call);
+  const { key, params, detailKey = "approval.yourComputer.detail" } = yourComputerQuestion(call);
+  if (call?.egoOrigin !== undefined && key !== "approval.yourComputer.egoSite") {
+    return Promise.reject(new YourComputerDeclined("Invalid ego-lite site origin."));
+  }
   const title = yourComputerText(key, params);
   const name = bot?.name ?? "The bot";
   const room = store.groupByThread(owner.threadId);
@@ -90,12 +93,14 @@ export function askToUseYourComputer(
       ...(room && bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}),
       card: {
         title,
-        subtitle: yourComputerText("approval.yourComputer.detail", { name }),
+        subtitle: yourComputerText(detailKey, { name }),
         options: ["Allow once", "Deny"],
         requestId,
         requestType: "permission",
         tool: YOUR_COMPUTER_TOOL,
-        yourComputer: call?.files ? { files: true } : call ? { ...(call.app ? { app: call.app } : {}), ...(call.site ? { site: call.site } : {}) } : {},
+        yourComputer: call?.egoOrigin !== undefined ? { egoOrigin: call.egoOrigin }
+          : call?.files ? { files: true }
+          : { ...(call?.app ? { app: call.app } : {}), ...(call?.site ? { site: call.site } : {}) },
       },
     });
     pending.set(requestId, {
