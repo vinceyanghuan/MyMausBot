@@ -199,7 +199,7 @@ describe("lazy host claim and pin on use (issue #1650)", () => {
   });
 
   it.runIf(process.platform === "darwin")("binds ego-lite approval to the live Mac seat and invalidates it after takeover", async () => {
-    await start();
+    await start({ OMB_TEST_EGO_LITE_INSTALLED: "1" });
     const { bot } = await apiOk("POST", "/api/bots", { name: "Browser QA", settings: { approvalMode: ASKS } });
     const { task } = await apiOk("POST", `/api/bots/${bot.id}/tasks`, {});
     resetTurn();
@@ -224,7 +224,7 @@ describe("lazy host claim and pin on use (issue #1650)", () => {
   });
 
   it.runIf(process.platform === "darwin")("stops an approved ego-lite Auto turn when Works on becomes Off", async () => {
-    await start();
+    await start({ OMB_TEST_EGO_LITE_INSTALLED: "1" });
     const { bot } = await apiOk("POST", "/api/bots", { name: "Auto browser QA", settings: { approvalMode: ASKS } });
     const { task } = await apiOk("POST", `/api/bots/${bot.id}/tasks`, {});
     resetTurn();
