@@ -114,11 +114,14 @@ registerHooks({
       }
     ` };
     const result = nextLoad(url, context);
-    if (url.endsWith('/ego-lite-page.ts') && process.env.OMB_TEST_EGO_LITE_INSTALLED === '1') {
+    if (process.env.OMB_TEST_EGO_LITE_INSTALLED === '1' &&
+        (url.endsWith('/ego-lite-page.ts') || url.endsWith('/server/index.ts'))) {
       const source = String(result.source);
-      const discovery = 'return officialCli() !== null;';
+      const discovery = url.endsWith('/ego-lite-page.ts')
+        ? 'officialCli() !== null'
+        : 'existsSync("/Applications/ego lite.app")';
       if (!source.includes(discovery)) throw new Error('Ego Lite discovery fixture needs updating');
-      return { ...result, source: source.replace(discovery, 'return true;') };
+      return { ...result, source: source.replace(discovery, 'true') };
     }
     if (url.endsWith('/computer-control.ts') && process.env.OMB_TEST_LEASE_GRACE_MS) {
       return { ...result, source: String(result.source).replace('const LEASE_GRACE_MS = 60_000;', `const LEASE_GRACE_MS = ${Number(process.env.OMB_TEST_LEASE_GRACE_MS)};`) };

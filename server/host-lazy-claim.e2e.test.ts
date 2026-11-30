@@ -205,6 +205,7 @@ describe("lazy host claim and pin on use (issue #1650)", () => {
     resetTurn();
     await apiOk("POST", `/api/bots/${bot.id}/messages`, { text: "Work slowly.", threadId: task.threadId });
     const computer = mountedComputer(await dumpFor(bot.id));
+    expect(computer.env.OMB_EGO_LITE).toBe("1");
     const client = createControlClient({ url: computer.env.OMB_CONTROL_URL, token: computer.env.OMB_CONTROL_TOKEN });
     const site = { egoOrigin: "https://example.org" };
     const probe = () => client.state(true, { ...site, egoWatch: "1" });
@@ -230,6 +231,7 @@ describe("lazy host claim and pin on use (issue #1650)", () => {
     resetTurn();
     await apiOk("POST", `/api/bots/${bot.id}/messages`, { text: "Work slowly.", threadId: task.threadId });
     const computer = mountedComputer(await dumpFor(bot.id));
+    expect(computer.env.OMB_EGO_LITE).toBe("1");
     const client = createControlClient({ url: computer.env.OMB_CONTROL_URL, token: computer.env.OMB_CONTROL_TOKEN });
     expect((await withAnswer(base, task.threadId, gate(computer))).held).toBe(false);
     const site = { egoOrigin: "http://localhost:8081" };
