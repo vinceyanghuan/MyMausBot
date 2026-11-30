@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 
 FORK = "vinceyanghuan/MyMausBot"
@@ -82,10 +83,23 @@ def live_tip():
 
 
 def fork_release(tag):
-    pages = json.loads(run("gh", "api", "--paginate", "--slurp", f"repos/{FORK}/releases?per_page=100"))
+    pages = json.loads(run("gh", "api", "--paginate", "--slurp", "-H", "Cache-Control: no-cache",
+                           f"repos/{FORK}/releases?per_page=100"))
     matches = [r for page in pages for r in page if r["tag_name"] == tag]
     require(len(matches) <= 1, "Ambiguous fork release")
     return matches[0] if matches else None
+
+
+def wait_for_release(tag, *, draft, asset_names=()):
+    for delay in (0, 1, 2, 4, 8, 12):
+        time.sleep(delay)
+        release = fork_release(tag)
+        if release and release["draft"] is draft:
+            available = {asset["name"] for asset in release["assets"]
+                         if asset["state"] == "uploaded" and asset["digest"]}
+            if set(asset_names) <= available:
+                return release
+    raise ValueError(f"GitHub did not report the expected release state for {tag}")
 
 
 def notes(candidate, tag, upstream, digest):
@@ -298,7 +312,7 @@ def publish(base):
     if not release:
         run("gh", "release", "create", target, "--repo", FORK, "--verify-tag", "--draft",
             "--target", candidate, "--title", f"MyMausBot {tag[1:]} r{build}", "--notes", body)
-        release = fork_release(target)
+        release = wait_for_release(target, draft=True)
     require(release and release["draft"], "Expected a draft release")
     require_identity(release, body)
     uploaded = {a["name"]: a for a in release["assets"]}
@@ -306,7 +320,8 @@ def publish(base):
         asset = uploaded.get(path.name)
         if not asset or asset["state"] != "uploaded" or asset["digest"] != sha:
             run("gh", "release", "upload", target, str(path), "--repo", FORK, "--clobber")
-    staged = fork_release(target)
+    names = [path.name for path in local]
+    staged = wait_for_release(target, draft=True, asset_names=names)
     require(staged and staged["draft"], "Draft changed during upload")
     require_identity(staged, body)
     verify_remote(staged, filename)
@@ -314,7 +329,7 @@ def publish(base):
             "Draft differs from verified build")
     require(tagged_commit(target) == candidate, "Fork tag changed during publication")
     run("gh", "release", "edit", target, "--repo", FORK, "--draft=false")
-    published = fork_release(target)
+    published = wait_for_release(target, draft=False, asset_names=names)
     require(published and not published["draft"], "Expected a published release")
     verify_remote(published, filename)
 
