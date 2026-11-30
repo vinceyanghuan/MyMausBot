@@ -92,7 +92,7 @@ if [[ $public == 1 ]]; then
   pnpm exec vitest run server/enterprise.test.ts server/brand.test.ts electron/android-device.test.mjs
 fi
 pnpm run build:server
-pnpm exec vite build
+NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" pnpm exec vite build
 pnpm exec tsc -p tsconfig.companion.build.json
 node scripts/mark-module-scope.mjs dist-companion
 if [[ $public == 0 ]]; then node scripts/smoke-packaged-server.mjs; fi
