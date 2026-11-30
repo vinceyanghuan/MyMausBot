@@ -52,6 +52,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 180
     permissions: {}
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
     env:
       CANDIDATE: ${{ needs.prepare.outputs.candidate }}
       OFFICIAL_TAG: ${{ needs.prepare.outputs.tag }}
@@ -91,7 +93,8 @@ jobs:
           env -i HOME="$HOME" PATH="$PATH" TMPDIR=/private/tmp CI=true \
             bash mymausbot-build/ci/build-public.sh "$OFFICIAL_TAG" "$OFFICIAL_ZIP_URL" "$OFFICIAL_SHA256" "$RUNNER_TEMP/dist"
           python3 -I mymausbot-build/ci/release.py verify-files "$RUNNER_TEMP/dist"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-arm64-${{ github.run_id }}
           overwrite: true
@@ -126,18 +129,26 @@ jobs:
         env:
           BUNDLE: ${{ runner.temp }}/source/candidate.bundle
         run: bash mymausbot-build/ci/import-candidate.sh
+      - name: Require the build artifact ID
+        shell: bash
+        env:
+          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: '[[ "$BUILD_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: macos-arm64-${{ github.run_id }}
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/envelope
           skip-decompress: true
           digest-mismatch: error
       - name: Read only the two expected release files
         run: python3 -I mymausbot-build/ci/release.py unpack "$RUNNER_TEMP/envelope" "$RUNNER_TEMP/dist"
-      - name: Fast-forward fork and publish verified draft
+      - name: Configure GitHub Git credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git --hostname github.com
+      - name: Sign verified update and publish draft
         env:
           GH_TOKEN: ${{ github.token }}
           DIST: ${{ runner.temp }}/dist
-        run: |
-          gh auth setup-git --hostname github.com
-          python3 -I mymausbot-build/ci/release.py publish
+          MYMAUSBOT_UPDATE_PRIVATE_KEY: ${{ secrets.MYMAUSBOT_UPDATE_PRIVATE_KEY }}
+        run: python3 -I mymausbot-build/ci/release.py publish

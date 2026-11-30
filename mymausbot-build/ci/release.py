@@ -1,5 +1,6 @@
 """Prepare a fork merge on Linux, or publish a previously verified candidate."""
 
+import base64
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -15,7 +17,12 @@ FORK = "vinceyanghuan/MyMausBot"
 OFFICIAL = "milind-soni/OpenMausBot"
 BRANCH = "mymausbot"
 PINS = "mymausbot-build/mac/pins.json"
-PROTECTED = [".github", ".gitattributes", "mymausbot-build"]
+RERERE_CACHE = "mymausbot-build/ci/rerere"
+UPDATE_KEY = "electron/mymausbot-update-key.pem"
+PROTECTED = [".github", ".gitattributes", "mymausbot-build", UPDATE_KEY]
+UPDATE_JSON = "mymausbot-update.json"
+UPDATE_SIG = "mymausbot-update.sig"
+LEGACY_TAG = "mymausbot-v0.1.187-r4"
 SEMVER = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 SHA = r"[a-f0-9]{40}"
 DIGEST = r"[a-f0-9]{64}"
@@ -90,14 +97,14 @@ def fork_release(tag):
     return matches[0] if matches else None
 
 
-def wait_for_release(tag, *, draft, asset_names=()):
+def wait_for_release(tag, *, draft, asset_digests=None):
     for delay in (0, 1, 2, 4, 8, 12):
         time.sleep(delay)
         release = fork_release(tag)
         if release and release["draft"] is draft:
-            available = {asset["name"] for asset in release["assets"]
-                         if asset["state"] == "uploaded" and asset["digest"]}
-            if set(asset_names) <= available:
+            available = {asset["name"]: asset["digest"] for asset in release["assets"]
+                         if asset["state"] == "uploaded"}
+            if asset_digests is None or asset_digests.items() <= available.items():
                 return release
     raise ValueError(f"GitHub did not report the expected release state for {tag}")
 
@@ -121,17 +128,96 @@ def checksum_line(data, filename):
     return match[1].decode()
 
 
-def verify_remote(release, filename):
-    assets = {a["name"]: a for a in release["assets"]}
-    require(set(assets) == {filename, filename + ".sha256"}, "Incomplete release asset set")
-    archive, checksum = assets[filename], assets[filename + ".sha256"]
-    require(all(a["state"] == "uploaded" for a in assets.values()) and archive["size"] > 0
-            and 0 < checksum["size"] <= 512, "Invalid release asset size or state")
-    asset_id = checked(str(checksum["id"]), r"[1-9][0-9]*")
+def remote_bytes(asset, limit):
+    require(0 < asset["size"] <= limit, "Invalid release sidecar size")
+    asset_id = checked(str(asset["id"]), r"[1-9][0-9]*")
     data = subprocess.check_output(["gh", "api", "-H", "Accept: application/octet-stream",
                                     f"repos/{FORK}/releases/assets/{asset_id}"])
-    require("sha256:" + hashlib.sha256(data).hexdigest() == checksum["digest"]
-            and "sha256:" + checksum_line(data, filename) == archive["digest"], "Remote checksum mismatch")
+    require(len(data) == asset["size"] and "sha256:" + hashlib.sha256(data).hexdigest() == asset["digest"],
+            "Remote sidecar digest or size mismatch")
+    return data
+
+
+def openssl(*args, data=None):
+    result = subprocess.run(["openssl", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    require(result.returncode == 0, "Update signing or verification failed")
+    return result.stdout
+
+
+def read_update_key(base):
+    require(git("ls-tree", base, "--", UPDATE_KEY), "Missing tracked update public key")
+    public_key = subprocess.check_output(["git", "show", f"{base}:{UPDATE_KEY}"])
+    der = openssl("pkey", "-pubin", "-outform", "DER", data=public_key)
+    # RFC 8410 SubjectPublicKeyInfo with the Ed25519 OID and a 32-byte key.
+    require(len(der) == 44 and der.startswith(bytes.fromhex("302a300506032b6570032100")),
+            "Expected an Ed25519 update public key")
+    return public_key
+
+
+def update_metadata(tag, build, size, digest):
+    return {
+        "schema": 1,
+        "version": tag[1:],
+        "build": int(build),
+        "tag": release_tag(tag, build),
+        "file": asset_name(tag, build),
+        "size": size,
+        "sha256": digest,
+    }
+
+
+def verify_signature(payload, signature, public_key):
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        files = {"manifest": payload, "signature": signature, "key": public_key}
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+        openssl("pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(folder / "key"),
+                "-in", str(folder / "manifest"), "-sigfile", str(folder / "signature"))
+
+
+def signed_assets(folder, metadata, private_key, public_key):
+    pem = private_key.strip().encode()
+    lines = pem.splitlines()
+    require(lines[:1] == [b"-----BEGIN PRIVATE KEY-----"] and lines[-1:] == [b"-----END PRIVATE KEY-----"],
+            "MYMAUSBOT_UPDATE_PRIVATE_KEY must contain a PKCS#8 PEM private key")
+    payload = json.dumps(metadata, separators=(",", ":")).encode() + b"\n"
+    manifest, signature_file = folder / UPDATE_JSON, folder / UPDATE_SIG
+    manifest.write_bytes(payload)
+    signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", "/dev/stdin",
+                        "-passin", "pass:", "-in", str(manifest), data=pem + b"\n")
+    require(len(signature) == 64, "Expected a 64-byte Ed25519 signature")
+    verify_signature(payload, signature, public_key)
+    encoded = base64.b64encode(signature)
+    signature_file.write_bytes(encoded)
+    return {manifest: "sha256:" + hashlib.sha256(payload).hexdigest(),
+            signature_file: "sha256:" + hashlib.sha256(encoded).hexdigest()}
+
+
+def verify_remote(release, tag, build, base, *, allow_legacy=False):
+    filename = asset_name(tag, build)
+    target = release_tag(tag, build)
+    assets = {a["name"]: a for a in release["assets"]}
+    require(len(assets) == len(release["assets"]), "Duplicate release assets")
+    checksummed = {filename, filename + ".sha256"}
+    legacy = allow_legacy and target == LEGACY_TAG and release["draft"] is False and set(assets) == checksummed
+    require(legacy or set(assets) == checksummed | {UPDATE_JSON, UPDATE_SIG}, "Incomplete release asset set")
+    archive, checksum = assets[filename], assets[filename + ".sha256"]
+    require(all(a["state"] == "uploaded" for a in assets.values()) and archive["size"] > 0,
+            "Invalid release asset size or state")
+    digest = checksum_line(remote_bytes(checksum, 512), filename)
+    require("sha256:" + digest == archive["digest"], "Remote checksum mismatch")
+    if legacy:
+        return
+    payload = remote_bytes(assets[UPDATE_JSON], 4096)
+    encoded = remote_bytes(assets[UPDATE_SIG], 88)
+    signature = base64.b64decode(encoded, validate=True)
+    require(len(signature) == 64 and base64.b64encode(signature) == encoded, "Invalid Ed25519 signature encoding")
+    verify_signature(payload, signature, read_update_key(base))
+    metadata = json.loads(payload)
+    require(metadata == update_metadata(tag, build, archive["size"], digest)
+            and all(type(metadata[key]) is int for key in ("schema", "build", "size")),
+            "Signed update metadata differs from release assets")
 
 
 def read_pins(revision):
@@ -149,18 +235,81 @@ def output(**fields):
             print(f"{key}={value}", file=out)
 
 
+def verify_rerere_ids(pairs):
+    if not pairs:
+        return
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        probe = ["git", "-C", temp, "-c", "core.hooksPath=/dev/null"]
+        subprocess.run([*probe, "init", "-q", "--object-format=sha1"], check=True)
+        blob = subprocess.check_output([*probe, "hash-object", "-w", "--stdin"], input=b"").strip()
+        index, attributes, expected = [], [], set()
+        for conflict, images in pairs.items():
+            preimage = subprocess.check_output(["git", "cat-file", "blob", images["preimage"]])
+            marker = re.search(rb"(?m)^<+\n", preimage)
+            require(marker, f"Missing conflict markers in rerere preimage {conflict}")
+            size = len(marker[0]) - 1
+            # Git's rerere parser expects labels on the outer marker lines that its cache omits.
+            pattern = rb"(?m)^(?:<{" + str(size).encode() + rb"}|>{" + str(size).encode() + rb"})$"
+            (folder / conflict).write_bytes(re.sub(pattern, rb"\g<0> probe", preimage))
+            attributes.append(f"{conflict} conflict-marker-size={size}\n")
+            name = conflict.encode()
+            index.extend(b"100644 " + blob + b" " + stage + b"\t" + name + b"\n" for stage in (b"2", b"3"))
+            expected.add(name + b"\t" + name)
+        (folder / ".gitattributes").write_text("".join(attributes))
+        subprocess.run([*probe, "update-index", "--index-info"], input=b"".join(index), check=True)
+        subprocess.run([*probe, "-c", "rerere.enabled=true", "-c", "rerere.autoupdate=false", "rerere"],
+                       stderr=subprocess.PIPE, check=True)
+        actual = set((folder / ".git" / "MERGE_RR").read_bytes().split(b"\0")) - {b""}
+        mismatched = sorted(row.split(b"\t")[1].decode() for row in expected - actual)
+        require(not mismatched, f"Rerere preimage hash differs from its directory: {', '.join(mismatched)}")
+
+
+def load_rerere(base):
+    tree = subprocess.check_output(["git", "ls-tree", "-rz", "--full-tree", base, "--", RERERE_CACHE])
+    pattern = re.escape(RERERE_CACHE.encode()) + rb"/(" + SHA.encode() + rb")/(preimage|postimage)"
+    pairs = {}
+    for entry in tree.split(b"\0")[:-1]:
+        info, path = entry.split(b"\t", 1)
+        mode, kind, oid = info.split()
+        match = re.fullmatch(pattern, path)
+        require(mode == b"100644" and kind == b"blob" and match, f"Invalid tracked rerere path {path!r}")
+        conflict, image = map(bytes.decode, match.groups())
+        pairs.setdefault(conflict, {})[image] = oid.decode()
+    for conflict, images in pairs.items():
+        require(images.keys() == {"preimage", "postimage"}, f"Incomplete tracked rerere pair {conflict}")
+    verify_rerere_ids(pairs)
+
+    cache = Path(git("rev-parse", "--git-path", "rr-cache"))
+    require(not cache.is_symlink() and (not cache.exists() or (cache.is_dir() and not any(cache.iterdir()))),
+            "Expected a fresh Git rerere cache")
+    cache.mkdir(mode=0o700, exist_ok=True)
+    for conflict, images in pairs.items():
+        folder = cache / conflict
+        folder.mkdir(mode=0o700)
+        for image, oid in images.items():
+            with (folder / image).open("xb") as dest:
+                subprocess.run(["git", "cat-file", "blob", oid], stdout=dest, check=True)
+
+
 def merge_candidate(base, pins, upstream, tag, build):
     require(not git("ls-tree", upstream, "--", "mymausbot-build"), "Upstream claims fork-owned build paths")
     git("config", "--local", "user.name", "github-actions[bot]")
     git("config", "--local", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
-    # Renames can cross the archived-workflow boundary. Restore both fork-owned trees.
-    merged = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "merge", "--no-ff",
-                             "--no-commit", upstream], check=False)
+    load_rerere(base)
+    merged = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=true",
+                             "-c", "rerere.autoupdate=true", "merge", "--no-ff", "--no-commit", upstream],
+                            check=False)
     require(merged.returncode in (0, 1), "Cannot merge official release")
     merge_head = git("rev-parse", "--verify", "MERGE_HEAD")
     require(merge_head == upstream, "Expected a pending upstream merge")
-    git("restore", "--source", base, "--staged", "--worktree", "--", *PROTECTED)
-    require(not git("ls-files", "--unmerged"), "Upstream merge conflicts require review")
+    protected = PROTECTED
+    if not git("ls-tree", base, "--", UPDATE_KEY) and not git("ls-files", "--", UPDATE_KEY):
+        protected = [path for path in PROTECTED if path != UPDATE_KEY]
+    # Renames can cross fork-owned paths.
+    git("restore", "--source", base, "--staged", "--worktree", "--", *protected)
+    unresolved = git("diff", "--name-only", "--diff-filter=U")
+    require(not unresolved, f"Upstream merge conflicts require review:\n{unresolved}")
     git("diff", "--cached", "--exit-code", base, "--", *PROTECTED)
     pins.update(upstreamTag=tag, upstreamCommit=upstream, buildNumber=build)
     if "lockSha256" in pins:
@@ -185,10 +334,10 @@ def prepare(base):
     require(tagged or not current_release, "Release exists without the expected fork tag")
     if tagged:
         ancestor(tagged, base)
-        # Finish an interrupted publication even if another official version has appeared.
-        if tag != old_tag and (not current_release or current_release["draft"]):
-            tag, url, digest = official_release(f"tags/{old_tag}")
-            require(tag == old_tag, "Unexpected recovery release")
+    # Finish publishing the pinned revision before advancing upstream.
+    if tag != old_tag and (not current_release or current_release["draft"]):
+        tag, url, digest = official_release(f"tags/{old_tag}")
+        require(tag == old_tag, "Unexpected pinned official release")
     git("fetch", "--no-tags", f"https://github.com/{OFFICIAL}.git", f"refs/tags/{tag}")
     upstream = checked(git("rev-parse", "FETCH_HEAD^{commit}"), SHA)
     ancestor(old_commit, upstream)
@@ -221,9 +370,11 @@ def prepare(base):
     if current_release:
         require_identity(current_release, notes(candidate, tag, upstream, digest))
         if not current_release["draft"]:
-            verify_remote(current_release, asset_name(tag, build))
+            verify_remote(current_release, tag, build, base, allow_legacy=True)
             output(needed="false")
             return
+    git("diff", "--exit-code", base, candidate, "--", UPDATE_KEY)
+    read_update_key(base)
     ancestor(upstream, candidate)
     require(json.loads(git("show", f"{candidate}:package.json"))["version"] == tag[1:], "Package version mismatch")
     git("update-ref", "refs/heads/release-candidate", candidate)
@@ -268,7 +419,7 @@ def unpack(envelope, folder):
                 shutil.copyfileobj(source, dest, 1024 * 1024)
 
 
-def publish(base):
+def publish(base, signing_folder, private_key):
     candidate = checked(os.environ["CANDIDATE"], SHA)
     if git("ls-tree", candidate, "--", "enterprise"):
         attribute = git("check-attr", f"--source={candidate}", "export-ignore", "--", "enterprise")
@@ -280,8 +431,10 @@ def publish(base):
     require((tag, build) == (pins["upstreamTag"], pins["buildNumber"]), "Candidate pins differ")
     upstream = pins["upstreamCommit"]
     ancestor(upstream, candidate)
+    git("diff", "--exit-code", base, candidate, "--", UPDATE_KEY)
     filename = asset_name(tag, build)
-    local = local_assets(Path(os.environ["DIST"]), filename)
+    dist = Path(os.environ["DIST"])
+    local = local_assets(dist, filename)
     target = release_tag(tag, build)
     existing = tagged_commit(target)
     branch_tip = candidate
@@ -302,9 +455,15 @@ def publish(base):
         require(existing, "Release exists without expected fork tag")
         require_identity(release, body)
         if not release["draft"]:
-            verify_remote(release, filename)
+            verify_remote(release, tag, build, base, allow_legacy=True)
             return
-        require(all(a["name"] in {p.name for p in local} for a in release["assets"]), "Unexpected draft assets")
+
+    archive = dist / filename
+    metadata = update_metadata(tag, build, archive.stat().st_size, local[archive][7:])
+    local.update(signed_assets(signing_folder, metadata, private_key, read_update_key(base)))
+    expected = {path.name: digest for path, digest in local.items()}
+    if release:
+        require(all(a["name"] in expected for a in release["assets"]), "Unexpected draft assets")
 
     # Neither refspec permits forced updates. Concurrent branch/tag changes reject the transaction.
     git("push", "--atomic", f"https://github.com/{FORK}.git",
@@ -320,18 +479,16 @@ def publish(base):
         asset = uploaded.get(path.name)
         if not asset or asset["state"] != "uploaded" or asset["digest"] != sha:
             run("gh", "release", "upload", target, str(path), "--repo", FORK, "--clobber")
-    names = [path.name for path in local]
-    staged = wait_for_release(target, draft=True, asset_names=names)
+    staged = wait_for_release(target, draft=True, asset_digests=expected)
     require(staged and staged["draft"], "Draft changed during upload")
     require_identity(staged, body)
-    verify_remote(staged, filename)
-    require({a["name"]: a["digest"] for a in staged["assets"]} == {p.name: sha for p, sha in local.items()},
-            "Draft differs from verified build")
+    verify_remote(staged, tag, build, base)
     require(tagged_commit(target) == candidate, "Fork tag changed during publication")
     run("gh", "release", "edit", target, "--repo", FORK, "--draft=false")
-    published = wait_for_release(target, draft=False, asset_names=names)
+    published = wait_for_release(target, draft=False, asset_digests=expected)
     require(published and not published["draft"], "Expected a published release")
-    verify_remote(published, filename)
+    require_identity(published, body)
+    verify_remote(published, tag, build, base)
 
 
 if __name__ == "__main__":
@@ -343,5 +500,11 @@ if __name__ == "__main__":
         local_assets(Path(sys.argv[2]), expected_filename())
     elif command == "unpack":
         unpack(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif command == "publish":
+        private_key = os.environ.pop("MYMAUSBOT_UPDATE_PRIVATE_KEY", "")
+        with tempfile.TemporaryDirectory() as temp:
+            publish(base, Path(temp), private_key)
+    elif command == "prepare":
+        prepare(base)
     else:
-        {"prepare": prepare, "publish": publish}[command](base)
+        raise ValueError(f"Unknown release command {command}")

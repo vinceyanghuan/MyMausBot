@@ -44,7 +44,8 @@ export const QUIET_FAILURES_BEFORE_NOTICE = 3;
 export function createUpdaterCoordinator(
   updater,
   setState,
-  { handOffInstall = null, elevatedInstall = null, relaunch = null, nativeStaging = false } = {},
+  { handOffInstall = null, elevatedInstall = null, relaunch = null, nativeStaging = false, requireStaged = false,
+    isNewerUpdate = (candidate, current) => isNewerVersion(candidate?.version, current.version) } = {},
 ) {
   let checkOperation = null;
   let downloadedFiles = null;
@@ -122,7 +123,7 @@ export function createUpdaterCoordinator(
   });
   updater.on("update-available", (info) => {
     quietFailures = 0;
-    if (checkOperation?.recheck && !downloadOperation && !installOperation && !recoveryRequired && staged && isNewerVersion(info?.version, staged.version)) {
+    if (checkOperation?.recheck && !downloadOperation && !installOperation && !recoveryRequired && staged && isNewerUpdate(info, staged)) {
       download(Boolean(checkOperation.manual), {
         version: info?.version,
         releaseNotes: releaseNotesText(info?.releaseNotes),
@@ -174,7 +175,7 @@ export function createUpdaterCoordinator(
     }
     if (nativeStaging) return;
     actionOwnsState = true;
-    staged = { version: info?.version, patch: { status: "downloaded", version: info?.version, message: undefined } };
+    staged = { version: info?.version, build: info?.build, patch: { status: "downloaded", version: info?.version, message: undefined } };
     setState({ status: "downloaded", version: info?.version });
   });
 
@@ -223,8 +224,8 @@ export function createUpdaterCoordinator(
             nativeReady = nativeStaging;
             actionOwnsState = true;
             const version = operation.downloadedInfo?.version;
-            staged = { version, patch: { status: "downloaded", version, message: undefined } };
-            setState({ status: "downloaded", version });
+            staged = { version, build: operation.downloadedInfo.build, patch: { status: "downloaded", version, message: undefined } };
+            setState({ status: "downloaded", version, ...(staged.build === undefined ? {} : { build: staged.build }) });
           }
         })
         .catch((error) => handleRejectedOperation(operation.manual, error))
@@ -239,7 +240,7 @@ export function createUpdaterCoordinator(
   }
 
   function install() {
-    if (recoveryRequired || installOperation || downloadOperation || (nativeStaging && !nativeReady)) return;
+    if ((requireStaged && !staged) || recoveryRequired || installOperation || downloadOperation || (nativeStaging && !nativeReady)) return;
     actionOwnsState = true;
     if (elevatedInstall) {
       elevate();
@@ -321,7 +322,7 @@ export function createUpdaterCoordinator(
       .then((patch) => {
         if (installOperation !== operation) return;
         installOperation = null;
-        if (staged) staged = { version: staged.version, patch: { status: "handed-off", version: staged.version, message: note, ...words, ...patch } };
+        if (staged) staged = { ...staged, patch: { status: "handed-off", version: staged.version, message: note, ...words, ...patch } };
         setState({ status: "handed-off", message: note, ...words, ...patch });
       })
       .catch((error) => {
@@ -334,7 +335,8 @@ export function createUpdaterCoordinator(
    * another update action holds it, or it installs through a password prompt or a terminal. */
   function installable() {
     if (recoveryRequired || installOperation || downloadOperation || elevatedInstall || handOffInstall || (nativeStaging && !nativeReady)) return null;
-    return staged?.patch.status === "downloaded" && typeof staged.version === "string" ? { version: staged.version } : null;
+    if (staged?.patch.status !== "downloaded" || typeof staged.version !== "string") return null;
+    return { version: staged.version, ...(staged.build === undefined ? {} : { build: staged.build }) };
   }
 
   return { check, install, installable };

@@ -97,12 +97,20 @@ def verify(app, public=False):
             and info["CFBundleVersion"] == P["buildNumber"], "unexpected version/revision")
     require(not info.get("CFBundleURLTypes"), "registered protocol in manual-channel build")
     res = app / "Contents/Resources"
-    require(not (res / "app-update.yml").exists(), "unexpected update feed")
+    require(not (res / "app-update.yml").exists(), "unexpected upstream update feed")
     files, manifest, png, main_script, _ = asar_metadata(res / "app.asar")
     verify_icons(res, info, png, main_script)
     require(manifest.get("productName") == P["productName"] and manifest.get("localClientId") == P["bundleId"],
             "runtime product name or profile identity differs in packaged app.asar")
     require("lan-computers.mjs" in files["electron"]["files"], "desktop LAN module missing in app.asar")
+    electron_files = files["electron"]["files"]
+    for name in ("mymausbot-updater.mjs", "mymausbot-update-feed.mjs",
+                 "mymausbot-update-mac.mjs", "mymausbot-update-install.sh"):
+        require(name in electron_files, "Missing desktop update component: " + name)
+    update_key = electron_files["mymausbot-update-key.pem"]
+    key_path = HERE.parent.parent / "electron/mymausbot-update-key.pem"
+    require(update_key["integrity"]["hash"] == hashlib.sha256(key_path.read_bytes()).hexdigest(),
+            "Unexpected desktop update public key")
     vendor = files["electron"]["files"].get("vendor", {}).get("files", {})
     require("electron-updater.cjs" not in vendor, "desktop updater still packaged")
     speeches = [p for p in res.glob("*.app") if plistlib.loads(

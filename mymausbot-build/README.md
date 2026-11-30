@@ -1,6 +1,6 @@
 # MyMausBot macOS build
 
-This kit produces the Apple Silicon MyMausBot 0.1.187 build 4. The upstream
+This kit produces the Apple Silicon MyMausBot 0.1.187 build 5. The upstream
 OpenMausBot tag `v0.1.187` identifies commit
 `238f2c67eae3018c17ee4ac2431f7a818d279fff` and the matching official macOS app.
 Build from a downstream MyMausBot commit that includes the pinned upstream
@@ -45,8 +45,11 @@ icons, packaged desktop modules, UI markers and server contents. On success,
 it prints the path to the verified `MyMausBot.app`.
 
 The app retains bundle ID `local.sean.openmausbot.egolite` for existing
-MyMausBot profiles. Install by replacing the prior MyMausBot app after quitting
-it. macOS may ask for system permissions again after an ad hoc rebuild.
+MyMausBot profiles. Replace version r4 or older once after quitting the app.
+From r5 onward, MyMausBot checks its GitHub releases, verifies the signed update
+manifest and archive, and installs at a quiet moment or after quitting.
+Install the app in an Applications directory writable by your account.
+macOS can require approval for an ad hoc signed app after a replacement.
 
 When updating the fork, integrate the next upstream release into the downstream
 branch and update `mac/pins.json` with the matching upstream tag and commit.
@@ -62,13 +65,17 @@ start a check from the Actions tab. A Linux runner checks the upstream tag
 and prepares a candidate commit. A GitHub-hosted Apple Silicon runner builds
 the candidate and verifies the packaged app before publication.
 
-Successful releases include the macOS arm64 ZIP and its SHA-256 checksum.
+Successful releases include the macOS arm64 ZIP, its SHA-256 checksum and the
+Ed25519-signed update manifest. The publish job uses the repository secret
+`MYMAUSBOT_UPDATE_PRIVATE_KEY`. Desktop builds include only the matching
+public key.
 The public build excludes the upstream enterprise module and Google Android
 platform-tools. For USB device support, install Android platform-tools and
 set `OMB_ADB_PATH` to your `adb` executable if it is outside the normal SDK
 and PATH locations. This personal fork uses ad hoc macOS signing.
 
-If an upstream change conflicts with a customization, review the failed
-Actions run, resolve the conflict on the maintenance branch, and rerun the
-workflow. The CI definitions under `mymausbot-build/upstream-workflows/`
-are archived copies for reference.
+Git reuses reviewed resolutions in `mymausbot-build/ci/rerere/` when the
+conflict matches. If a new conflict appears, review the failed Actions run,
+resolve it on the maintenance branch, and rerun the workflow. The CI
+definitions under `mymausbot-build/upstream-workflows/` are archived copies
+for reference.

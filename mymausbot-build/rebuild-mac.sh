@@ -87,6 +87,8 @@ else
 fi
 
 node --test electron/lan-computers.node-test.mjs electron/server-supervisor.node-test.mjs
+node --test electron/mymausbot-updater.node-test.mjs electron/updater-coordinator.node-test.mjs \
+  electron/updater-staged-recheck.node-test.mjs electron/update-when-quiet.node-test.mjs
 pnpm exec vitest run server/ego-lite-consent.test.ts server/ego-lite-page.test.ts server/surface.test.ts server/host-lazy-claim.e2e.test.ts
 if [[ $public == 1 ]]; then
   pnpm exec vitest run server/enterprise.test.ts server/brand.test.ts electron/android-device.test.mjs

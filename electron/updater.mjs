@@ -1,7 +1,7 @@
 import { localClient } from "./local-client.mjs";
 // macOS auto-update requires a signed app, so this runs only when packaged. electron-updater is vendored
 // because the packaged app ships no node_modules.
-import { app, clipboard, ipcMain } from "electron";
+import { app, clipboard, ipcMain, net } from "electron";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -16,6 +16,9 @@ import { releaseSingleInstanceLock } from "./single-instance.mjs";
 import { openBlankTerminal } from "./terminal-launch.mjs";
 import { UPDATE_TEXT } from "./update-errors.mjs";
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
+import { isNewerMyMausBotUpdate } from "./mymausbot-update-feed.mjs";
+import { installedMyMausBotBuild } from "./mymausbot-update-mac.mjs";
+import { createMyMausBotUpdater, myMausBotChromiumFetch } from "./mymausbot-updater.mjs";
 import { createQuietInstall, installFailed, launchAfter, LOOK_EVERY_MS, updateSeen } from "./update-when-quiet.mjs";
 
 export { quietSignals } from "./update-when-quiet-main.mjs";
@@ -29,12 +32,29 @@ let updaterCoordinator = null;
 let pageAllowed = () => false;
 let quiet = null;
 let launch = null;
+let installedBuild;
 const stateListeners = new Set();
 /** Where these updaters install without asking anything: Squirrel.Mac, and the per-user NSIS installer run silently. */
 const QUIET_PLATFORMS = new Set(["darwin", "win32"]);
 
+function myMausBotEnabled() {
+  return localClient && app.isPackaged && process.platform === "darwin" && process.arch === "arm64" &&
+    process.env.OMB_SMOKE_TEST !== "1";
+}
+
+function quietVersion(version, build) {
+  return localClient ? (version && build ? `${version}.${build}` : null) : version;
+}
+
+function installedQuietVersion() {
+  if (localClient && installedBuild === undefined) {
+    try { installedBuild = installedMyMausBotBuild(); } catch { installedBuild = null; }
+  }
+  return quietVersion(app.getVersion(), installedBuild);
+}
+
 function quietRecord() {
-  const file = join(app.getPath("userData"), "update-when-quiet.json");
+  const file = join(app.getPath("userData"), localClient ? "mymausbot-update-when-quiet.json" : "update-when-quiet.json");
   return {
     read: () => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; } },
     write: (value) => {
@@ -48,9 +68,11 @@ function quietRecord() {
 }
 
 function launched() {
-  launch ??= app.isPackaged && QUIET_PLATFORMS.has(process.platform)
-    ? launchAfter(quietRecord(), { version: app.getVersion() })
-    : { hidden: false, updated: null };
+  if (launch) return launch;
+  const eligible = localClient ? myMausBotEnabled() : app.isPackaged && QUIET_PLATFORMS.has(process.platform);
+  const version = eligible ? installedQuietVersion() : null;
+  launch = version ? launchAfter(quietRecord(), { version }) : { hidden: false, updated: null };
+  if (localClient && launch.updated) launch = { ...launch, updated: app.getVersion() };
   return launch;
 }
 
@@ -65,7 +87,7 @@ export function reopenedOutOfSight() {
 function view() {
   return {
     ...state,
-    ...(quiet && state.status === "downloaded" ? { installsByItself: quiet.promises(state.version) } : {}),
+    ...(quiet && state.status === "downloaded" ? { installsByItself: quiet.promises(quietVersion(state.version, state.build)) } : {}),
     ...(launch?.updated ? { updated: launch.updated } : {}),
   };
 }
@@ -208,14 +230,16 @@ export function attachUpdaterWindow(mainWindow) {
 }
 
 /** `signals` (quietSignals): what tells a quiet moment; without them a downloaded update installs only on Restart or quit. */
-export function startUpdater(signals = null) {
-  if (localClient || !app.isPackaged) {
+export function startUpdater(signals = null, { startupVerified = false } = {}) {
+  const myMausBot = myMausBotEnabled();
+  if (!app.isPackaged || (localClient && !myMausBot)) {
     updaterCoordinator = null;
     setState({ status: "idle" });
     return;
   }
   try {
-    ({ autoUpdater } = require("./vendor/electron-updater.cjs"));
+    if (myMausBot) autoUpdater = createMyMausBotUpdater(app, { fetchImpl: (url, options) => myMausBotChromiumFetch(net, url, options) });
+    else ({ autoUpdater } = require("./vendor/electron-updater.cjs"));
   } catch {
     updaterCoordinator = null;
     setState({ status: "error", message: UPDATE_TEXT.unavailable, messageCode: "unavailable" });
@@ -224,6 +248,15 @@ export function startUpdater(signals = null) {
   // The coordinator starts each download itself, so it owns macOS staging and quiet failures.
   autoUpdater.autoDownload = false;
   autoUpdater.logger = updaterLogger();
+
+  if (myMausBot) {
+    setState({ installMode: "restart" });
+    updaterCoordinator = createUpdaterCoordinator(autoUpdater, setState, { requireStaged: true, isNewerUpdate: isNewerMyMausBotUpdate });
+    if (startupVerified) void autoUpdater.confirmStartup();
+    startQuietUpdates(signals);
+    scheduleChecks();
+    return;
+  }
 
   // Broadcast the install flavour before the first check so the banner never offers a restart it cannot deliver.
   const packageType = linuxPackageType({ readMarker: (file) => (existsSync(file) ? readFileSync(file, "utf8") : null) });
@@ -238,15 +271,34 @@ export function startUpdater(signals = null) {
     relaunch: elevated ? relaunchAfterInstall : null,
     nativeStaging: process.platform === "darwin",
   });
-  if (signals && QUIET_PLATFORMS.has(process.platform)) {
-    launched();
-    quiet = createQuietInstall({ updater: updaterCoordinator, signals, record: quietRecord(), version: app.getVersion(),
-      log: (line) => autoUpdater.logger?.info?.(line) });
-    setInterval(() => void quiet?.look(), LOOK_EVERY_MS).unref?.();
-    signals.watch(() => quiet?.look());
-    setState({});
-  }
+  startQuietUpdates(signals);
+  scheduleChecks();
+}
 
+export function cancelUpdateHandoff() {
+  autoUpdater?.cancelInstallOnQuit?.();
+}
+
+function startQuietUpdates(signals) {
+  if (!signals || !QUIET_PLATFORMS.has(process.platform)) return;
+  const version = installedQuietVersion();
+  if (!version) return;
+  launched();
+  const updater = {
+    installable() {
+      const next = updaterCoordinator.installable();
+      const target = next && quietVersion(next.version, next.build);
+      return target ? { version: target } : null;
+    },
+    install: updaterCoordinator.install,
+  };
+  quiet = createQuietInstall({ updater, signals, record: quietRecord(), version, log: (line) => autoUpdater.logger?.info?.(line) });
+  setInterval(() => void quiet?.look(), LOOK_EVERY_MS).unref?.();
+  signals.watch(() => quiet?.look());
+  setState({});
+}
+
+function scheduleChecks() {
   setTimeout(() => void updaterCoordinator?.check(), 15_000).unref?.();
   setInterval(() => void updaterCoordinator?.check(), 60 * 60 * 1000).unref?.();
 }
