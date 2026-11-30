@@ -3,7 +3,7 @@ import { createWriteStream } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-const RELEASES = "https://api.github.com/repos/vinceyanghuan/MyMausBot/releases";
+const RELEASES = "https://github.com/vinceyanghuan/MyMausBot/releases";
 const ASSET_ORIGIN = "https://release-assets.githubusercontent.com";
 const ASSET_PATH = /^\/github-production-release-asset\/1476743065\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
 const VERSION = "(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2}";
@@ -43,9 +43,7 @@ export function verifyUpdateManifest(bytes, signature, publicKey, expectedTag) {
     throw updateIntegrityError("Invalid MyMausBot manifest JSON.");
   }
   if (!update || Object.keys(update).length !== 7 || update.schema !== 1 ||
-      !validMyMausBotVersion(update.version) || !Number.isSafeInteger(update.build) || update.build < 1 ||
-      update.tag !== `mymausbot-v${update.version}-r${update.build}` || update.tag !== expectedTag ||
-      update.file !== `MyMausBot-${update.version}-r${update.build}-mac-arm64.zip` ||
+      !validUpdateIdentity(update) || update.tag !== expectedTag ||
       !Number.isSafeInteger(update.size) || update.size < 22 || update.size > MAX_ZIP_BYTES ||
       typeof update.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(update.sha256)) {
     throw updateIntegrityError("Invalid MyMausBot manifest fields.");
@@ -63,30 +61,48 @@ export function isNewerMyMausBotUpdate(candidate, installed) {
   return candidate.build > installed.build;
 }
 
-function validAssetId(id) {
-  return Number.isSafeInteger(id) && id > 0;
+function validUpdateIdentity({ version, build, tag, file }) {
+  return validMyMausBotVersion(version) && Number.isSafeInteger(build) && build > 0 &&
+    tag === `mymausbot-v${version}-r${build}` && file === `MyMausBot-${version}-r${build}-mac-arm64.zip`;
+}
+
+function releaseAssetUrl(tag, name) {
+  return new URL(`${RELEASES}/download/${tag}/${name}`);
+}
+
+export function myMausBotUpdateZipUrl(update) {
+  if (!validUpdateIdentity(update)) throw updateIntegrityError("Invalid MyMausBot ZIP release identity.");
+  return releaseAssetUrl(update.tag, update.file);
 }
 
 function assetHttpError(message, status) {
   return Object.assign(new Error(message), { status });
 }
 
-async function fetchAsset(fetchImpl, assetId, signal) {
-  if (!validAssetId(assetId)) throw updateIntegrityError("Invalid MyMausBot release asset ID.");
-  const options = { redirect: "manual", credentials: "omit", signal, headers: { accept: "application/octet-stream" } };
-  let response = await fetchImpl(new URL(`${RELEASES}/assets/${assetId}`), options);
-  if (response.status === 302) {
-    const location = response.headers.get("location");
-    await response.body?.cancel();
-    const next = URL.parse(location ?? "");
-    if (!next || next.username || next.password || next.hash || next.origin !== ASSET_ORIGIN || !ASSET_PATH.test(next.pathname)) {
-      throw updateIntegrityError("MyMausBot release redirect left the fork's asset endpoint.");
-    }
-    response = await fetchImpl(next, options);
+async function fetchReleaseRedirect(fetchImpl, url, signal, allowMissing = false) {
+  const response = await fetchImpl(url, { redirect: "manual", credentials: "omit", signal });
+  await response.body?.cancel();
+  if (allowMissing && response.status === 404) return null;
+  if (response.status !== 302) {
+    throw assetHttpError(`MyMausBot release asset ${url.pathname} did not redirect (HTTP ${response.status}).`, response.status);
   }
+  const location = response.headers.get("location");
+  if (!location) throw updateIntegrityError("MyMausBot release redirect has no Location.");
+  return location;
+}
+
+async function fetchAsset(fetchImpl, url, signal, allowMissing = false) {
+  const location = await fetchReleaseRedirect(fetchImpl, url, signal, allowMissing);
+  if (location === null) return null;
+  const next = URL.parse(location);
+  if (!next || next.username || next.password || next.href.includes("#") ||
+      next.origin !== ASSET_ORIGIN || !ASSET_PATH.test(next.pathname)) {
+    throw updateIntegrityError("MyMausBot release redirect left the fork's asset endpoint.");
+  }
+  const response = await fetchImpl(next, { redirect: "error", credentials: "omit", signal });
   if (response.status !== 200 || !response.body) {
     await response.body?.cancel();
-    throw assetHttpError(`MyMausBot release asset ${assetId} did not return binary content (HTTP ${response.status}).`, response.status);
+    throw assetHttpError(`MyMausBot release asset ${url.pathname} did not return binary content (HTTP ${response.status}).`, response.status);
   }
   return response;
 }
@@ -115,42 +131,29 @@ export async function fetchUpdateManifest(publicKey, fetchImpl = fetch) {
 
 async function fetchManifestOnce(publicKey, fetchImpl) {
   const signal = AbortSignal.timeout(METADATA_TIMEOUT_MS);
-  const response = await fetchImpl(new URL(`${RELEASES}/latest`), {
-    redirect: "manual", credentials: "omit", signal, headers: { accept: "application/vnd.github+json" },
-  });
-  if (response.status !== 200 || !response.body) {
-    await response.body?.cancel();
-    throw assetHttpError(`Latest MyMausBot release returned HTTP ${response.status}.`, response.status);
+  const latest = new URL(`${RELEASES}/latest/download/${MANIFEST}`);
+  const location = await fetchReleaseRedirect(fetchImpl, latest, signal, true);
+  if (location === null) return null;
+  const pinnedManifest = URL.parse(location, latest);
+  const tag = pinnedManifest?.pathname.split("/").at(-2);
+  if (!TAG_PATTERN.test(tag) || pinnedManifest.href !== releaseAssetUrl(tag, MANIFEST).href) {
+    throw updateIntegrityError("MyMausBot latest release redirect did not pin the fork's manifest to a valid tag.");
   }
-  const release = JSON.parse((await smallAsset(response, 1024 * 1024)).toString("utf8"));
-  if (!TAG_PATTERN.test(release?.tag_name) || release.draft !== false || release.prerelease !== false || !Array.isArray(release.assets)) {
-    throw updateIntegrityError("Invalid MyMausBot latest release metadata.");
+  const response = await fetchAsset(fetchImpl, pinnedManifest, signal, true);
+  const bytes = response ? await smallAsset(response, 4096) : null;
+  const signatureResponse = await fetchAsset(fetchImpl, releaseAssetUrl(tag, SIGNATURE), signal, bytes === null);
+  if (bytes === null) {
+    if (!signatureResponse) return null;
+    await signatureResponse.body.cancel();
+    throw updateIntegrityError("MyMausBot release has a signature but no manifest.");
   }
-  const assetNamed = (name, maxSize) => {
-    const matches = release.assets.filter((asset) => asset?.name === name);
-    const [asset] = matches;
-    if (matches.length !== 1 || !validAssetId(asset.id) || asset.state !== "uploaded" ||
-        !Number.isSafeInteger(asset.size) || asset.size < 1 || asset.size > maxSize) {
-      throw new Error(`Invalid or missing MyMausBot release asset ${name}.`);
-    }
-    return asset;
-  };
-  if (!release.assets.some((asset) => asset?.name === MANIFEST || asset?.name === SIGNATURE)) return null;
-  const manifestAsset = assetNamed(MANIFEST, 4096);
-  const signatureAsset = assetNamed(SIGNATURE, 128);
-  const bytes = await smallAsset(await fetchAsset(fetchImpl, manifestAsset.id, signal), 4096);
-  const signature = await smallAsset(await fetchAsset(fetchImpl, signatureAsset.id, signal), 128);
-  const update = verifyUpdateManifest(bytes, signature, publicKey, release.tag_name);
-  const zip = assetNamed(update.file, MAX_ZIP_BYTES);
-  if (zip.size !== update.size || new Set([zip.id, manifestAsset.id, signatureAsset.id]).size !== 3) {
-    throw updateIntegrityError("GitHub asset identity or size differs from the signed MyMausBot manifest.");
-  }
-  return { ...update, assetId: zip.id };
+  const signature = await smallAsset(signatureResponse, 128);
+  return verifyUpdateManifest(bytes, signature, publicKey, tag);
 }
 
 export async function downloadUpdateZip(update, destination, progress, fetchImpl = fetch) {
   const signal = AbortSignal.timeout(ZIP_TIMEOUT_MS);
-  const response = await fetchAsset(fetchImpl, update.assetId, signal);
+  const response = await fetchAsset(fetchImpl, myMausBotUpdateZipUrl(update), signal);
   const contentLength = response.headers.get("content-length");
   if (contentLength !== null && contentLength !== String(update.size)) {
     await response.body.cancel();

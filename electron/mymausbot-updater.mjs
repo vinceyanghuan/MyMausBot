@@ -11,13 +11,14 @@ const KEY_FILE = new URL("./mymausbot-update-key.pem", import.meta.url);
 const INSTALL_SCRIPT = new URL("./mymausbot-update-install.sh", import.meta.url);
 
 export function myMausBotChromiumFetch(net, url, options) {
-  if (url.origin !== "https://api.github.com" || !url.pathname.includes("/releases/assets/")) {
+  if (url.origin !== "https://github.com" ||
+      !/^\/vinceyanghuan\/MyMausBot\/releases\/(?:latest\/download|download\/[^/]+)\/[^/]+$/.test(url.pathname)) {
     return net.fetch(url.href, { ...options, redirect: "error" });
   }
 
   // Electron net.fetch does not expose the ClientRequest redirect event in manual mode.
   return new Promise((resolve, reject) => {
-    const { signal, credentials, headers, redirect } = options;
+    const { signal, credentials, headers = {}, redirect } = options;
     if (signal.aborted) {
       reject(signal.reason);
       return;

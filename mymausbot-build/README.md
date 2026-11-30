@@ -1,6 +1,6 @@
 # MyMausBot macOS build
 
-This kit produces the Apple Silicon MyMausBot 0.1.187 build 5. The upstream
+This kit produces the Apple Silicon MyMausBot 0.1.187 build 6. The upstream
 OpenMausBot tag `v0.1.187` identifies commit
 `238f2c67eae3018c17ee4ac2431f7a818d279fff` and the matching official macOS app.
 Build from a downstream MyMausBot commit that includes the pinned upstream
@@ -46,8 +46,9 @@ it prints the path to the verified `MyMausBot.app`.
 
 The app retains bundle ID `local.sean.openmausbot.egolite` for existing
 MyMausBot profiles. Replace version r4 or older once after quitting the app.
-From r5 onward, MyMausBot checks its GitHub releases, verifies the signed update
-manifest and archive, and installs at a quiet moment or after quitting.
+If r5 hits the GitHub API rate limit, install r6 from GitHub Releases once.
+MyMausBot checks GitHub Release downloads, verifies the signed update manifest
+and archive, and installs at a quiet moment or after quitting.
 Install the app in an Applications directory writable by your account.
 macOS can require approval for an ad hoc signed app after a replacement.
 

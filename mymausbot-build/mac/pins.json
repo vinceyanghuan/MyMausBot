@@ -1,7 +1,7 @@
 {
   "upstreamTag": "v0.1.187",
   "upstreamCommit": "238f2c67eae3018c17ee4ac2431f7a818d279fff",
-  "buildNumber": "5",
+  "buildNumber": "6",
   "productName": "MyMausBot",
   "packageName": "openmausbot-ego-lite",
   "bundleId": "local.sean.openmausbot.egolite",

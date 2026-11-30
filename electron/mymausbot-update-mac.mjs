@@ -4,7 +4,7 @@ import { access, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, w
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { downloadUpdateZip, updateIntegrityError, validMyMausBotVersion } from "./mymausbot-update-feed.mjs";
+import { downloadUpdateZip, myMausBotUpdateZipUrl, updateIntegrityError, validMyMausBotVersion } from "./mymausbot-update-feed.mjs";
 
 export const MYMAUSBOT_APP = "MyMausBot.app";
 export const SYSTEM_ENV = { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "en_US.UTF-8" };
@@ -233,7 +233,7 @@ export async function stageMyMausBotUpdate(target, update, progress, fetchImpl) 
     const identity = await validateStagedBundle(path, update);
     await system("osascript", ["-l", "JavaScript", "-e", QUARANTINE_DOWNLOAD,
       "https://github.com/vinceyanghuan/MyMausBot/releases",
-      `https://api.github.com/repos/vinceyanghuan/MyMausBot/releases/assets/${update.assetId}`, path]);
+      myMausBotUpdateZipUrl(update).href, path]);
     const quarantine = await system("xattr", ["-p", "com.apple.quarantine", path]);
     if (!quarantine) throw updateIntegrityError("macOS did not quarantine the MyMausBot update.");
     await rm(zip);

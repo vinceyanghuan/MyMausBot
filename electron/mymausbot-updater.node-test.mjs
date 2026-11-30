@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { downloadUpdateZip, fetchUpdateManifest, isNewerMyMausBotUpdate, verifyUpdateManifest } from "./mymausbot-update-feed.mjs";
+import { downloadUpdateZip, fetchUpdateManifest, isNewerMyMausBotUpdate, myMausBotUpdateZipUrl, verifyUpdateManifest } from "./mymausbot-update-feed.mjs";
 import { confirmMyMausBotStartup, inspectInstallTarget, stageMyMausBotUpdate, validateArchivePaths } from "./mymausbot-update-mac.mjs";
 import { createMyMausBotUpdater, launchMyMausBotInstaller, myMausBotChromiumFetch } from "./mymausbot-updater.mjs";
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
@@ -20,8 +20,14 @@ const manifest = { schema: 1, version: "0.1.187", build: 5, tag, file: "MyMausBo
   size: zipBytes.length, sha256: hash(zipBytes) };
 const payload = (value) => Buffer.from(JSON.stringify(value) + "\n");
 const signature = (bytes) => Buffer.from(sign(null, bytes, privateKey).toString("base64"));
-const api = "https://api.github.com/repos/vinceyanghuan/MyMausBot/releases";
-const cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/1476743065/12345678-1234-1234-1234-123456789abc?token=fixture";
+const releases = "https://github.com/vinceyanghuan/MyMausBot/releases";
+const latestManifest = `${releases}/latest/download/mymausbot-update.json`;
+const pinned = `${releases}/download/${tag}`;
+const pinnedManifest = `${pinned}/mymausbot-update.json`;
+const pinnedSignature = `${pinned}/mymausbot-update.sig`;
+const pinnedZip = `${pinned}/${manifest.file}`;
+const cdn = (id) => `https://release-assets.githubusercontent.com/github-production-release-asset/1476743065/12345678-1234-1234-1234-123456789ab${id}?token=fixture`;
+const redirect = (location) => new Response(null, { status: 302, headers: { location } });
 const appName = "MyMausBot.app";
 const bundleId = "local.sean.openmausbot.egolite";
 const macOnly = process.platform !== "darwin" || process.arch !== "arm64" || process.getuid() === 0;
@@ -48,52 +54,96 @@ test("Ed25519 verifies raw bytes, exact version/build/tag/name and canonical sig
   assert.equal(isNewerMyMausBotUpdate(manifest, { version: "0.1.188", build: 1 }), false);
 });
 
-function mockedRelease({ location = cdn, override = {} } = {}) {
+function mockedRelease(overrides = new Map()) {
   const calls = [];
-  const bytes = payload(manifest), sig = signature(bytes);
-  const assets = [["mymausbot-update.json", 20, bytes.length], ["mymausbot-update.sig", 21, sig.length],
-    [manifest.file, 22, manifest.size]].map(([name, id, size]) => ({
-    name, id, size, state: "uploaded", url: "https://ignored.invalid/", browser_download_url: "file:///ignored",
-  }));
+  const bytes = payload(manifest);
+  let latest = pinnedManifest;
+  const responses = new Map([
+    [latestManifest, () => {
+      const response = redirect(latest);
+      latest = pinnedManifest.replace("-r5/", "-r6/");
+      return response;
+    }],
+    [pinnedManifest, () => redirect(cdn(1))],
+    [pinnedSignature, () => redirect(cdn(2))],
+    [pinnedZip, () => redirect(cdn(3))],
+    [cdn(1), () => new Response(bytes)],
+    [cdn(2), () => new Response(signature(bytes))],
+    [cdn(3), () => new Response(zipBytes)],
+  ]);
   const request = async (url, options) => {
-    assert.equal(options.redirect, "manual");
-    assert.equal(options.credentials, "omit");
     calls.push(url.href);
-    if (url.href === api + "/latest") {
-      assert.equal(options.headers.accept, "application/vnd.github+json");
-      return Response.json({ tag_name: tag, draft: false, prerelease: false, assets, ...override });
-    }
-    assert.equal(options.headers.accept, "application/octet-stream");
-    if (url.href === api + "/assets/20") return new Response(null, { status: 302, headers: { location } });
-    if (url.href === cdn) return new Response(bytes, { headers: { "content-type": "application/json" } });
-    if (url.href === api + "/assets/21") return new Response(sig);
-    if (url.href === api + "/assets/22") return new Response(zipBytes);
-    assert.fail(`Unexpected request to ${url}`);
+    if (url.host === "api.github.com") return new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    assert.equal(options.redirect, url.host === "github.com" ? "manual" : "error");
+    assert.equal(options.credentials, "omit");
+    assert.equal(new Headers(options.headers).has("authorization"), false);
+    if (overrides.has(url.href)) return overrides.get(url.href);
+    assert.ok(responses.has(url.href), `Unexpected request to ${url}`);
+    return responses.get(url.href)();
   };
-  return { calls, request, assets };
+  return { calls, request };
 }
 
-test("release discovery uses numeric API URLs and only the fork CDN", async (t) => {
+test("release discovery avoids REST 403 and pins every asset when latest advances", async (t) => {
   const { calls, request } = mockedRelease();
   const update = await fetchUpdateManifest(publicKey, request);
-  assert.deepEqual(update, { ...manifest, assetId: 22 });
+  assert.deepEqual(update, manifest);
+  assert.equal(myMausBotUpdateZipUrl(update).href, pinnedZip);
   const file = join(await workspace(t), "test.zip");
   await downloadUpdateZip(update, file, () => {}, request);
   assert.deepEqual(await readFile(file), zipBytes);
-  assert.deepEqual(calls, [api + "/latest", api + "/assets/20", cdn, api + "/assets/21", api + "/assets/22"]);
+  assert.deepEqual(calls, [latestManifest, pinnedManifest, cdn(1), pinnedSignature, cdn(2), pinnedZip, cdn(3)]);
 });
 
-test("rejects redirect host, repo ID, draft, duplicate asset, and oversized metadata", async () => {
-  for (const url of [cdn.replace("1476743065", "8"), cdn.replace("githubusercontent.com", "example.com"), "file:///tmp/asset"]) {
-    const { calls, request } = mockedRelease({ location: url });
-    await assert.rejects(fetchUpdateManifest(publicKey, request), /left the fork/);
-    assert.equal(calls.length, 2);
+test("rejects latest redirects outside the same fork and exact tagged manifest path", async () => {
+  for (const url of [cdn(1), pinnedManifest.replace("vinceyanghuan", "another-owner"),
+    pinnedManifest.replace(tag, "v0.1.187"), pinnedSignature, `${pinnedManifest}?other=1`, `${pinnedManifest}#`,
+    pinnedManifest.replace("https://", "https://someone@")]) {
+    const { calls, request } = mockedRelease(new Map([[latestManifest, redirect(url)]]));
+    await assert.rejects(fetchUpdateManifest(publicKey, request), /valid tag/);
+    assert.deepEqual(calls, [latestManifest]);
   }
-  await assert.rejects(fetchUpdateManifest(publicKey, mockedRelease({ override: { draft: true } }).request), /metadata/);
-  const { request, assets } = mockedRelease();
-  assets.push(assets[0]);
-  await assert.rejects(fetchUpdateManifest(publicKey, request), /asset/);
-  await assert.rejects(fetchUpdateManifest(publicKey, async () => new Response(" ".repeat(1024 ** 2 + 1))), /size limit/);
+});
+
+test("rejects pinned asset redirects outside the fork CDN and any second CDN redirect", async () => {
+  for (const url of [cdn(1).replace("1476743065", "8"), cdn(1).replace("githubusercontent.com", "example.com"),
+    cdn(1).replace("https://", "https://someone@"), "file:///tmp/asset", pinnedManifest]) {
+    const { calls, request } = mockedRelease(new Map([[pinnedManifest, redirect(url)]]));
+    await assert.rejects(fetchUpdateManifest(publicKey, request), /left the fork/);
+    assert.deepEqual(calls, [latestManifest, pinnedManifest]);
+  }
+  const { calls, request } = mockedRelease(new Map([[cdn(1), redirect(cdn(2))]]));
+  await assert.rejects(fetchUpdateManifest(publicKey, request), /HTTP 302/);
+  assert.deepEqual(calls, [latestManifest, pinnedManifest, cdn(1)]);
+});
+
+test("legacy release without a manifest yields no update and broken signed metadata fails", async () => {
+  const notFound = () => new Response("Not Found", { status: 404 });
+  const noLatest = mockedRelease(new Map([[latestManifest, notFound()]]));
+  assert.equal(await fetchUpdateManifest(publicKey, noLatest.request), null);
+  assert.deepEqual(noLatest.calls, [latestManifest]);
+
+  const legacy = mockedRelease(new Map([[pinnedManifest, notFound()], [pinnedSignature, notFound()]]));
+  assert.equal(await fetchUpdateManifest(publicKey, legacy.request), null);
+  assert.deepEqual(legacy.calls, [latestManifest, pinnedManifest, pinnedSignature]);
+
+  let cancelled = false;
+  const orphanSignature = new Response(new ReadableStream({ cancel() { cancelled = true; } }));
+  const missingManifest = mockedRelease(new Map([[pinnedManifest, notFound()], [cdn(2), orphanSignature]]));
+  await assert.rejects(fetchUpdateManifest(publicKey, missingManifest.request), {
+    code: "ERR_UPDATER_INVALID_SIGNATURE", message: /signature but no manifest/,
+  });
+  assert.deepEqual(missingManifest.calls, [latestManifest, pinnedManifest, pinnedSignature, cdn(2)]);
+  assert.equal(cancelled, true);
+
+  for (const url of [cdn(1), pinnedSignature]) {
+    const { request } = mockedRelease(new Map([[url, new Response(null, { status: 404 })]]));
+    await assert.rejects(fetchUpdateManifest(publicKey, request), /HTTP 404/);
+  }
+  for (const [url, limit] of [[cdn(1), 4096], [cdn(2), 128]]) {
+    const { request } = mockedRelease(new Map([[url, new Response(" ".repeat(limit + 1))]]));
+    await assert.rejects(fetchUpdateManifest(publicKey, request), /size limit/);
+  }
 });
 
 test("ZIP validation rejects HTTP length, truncated, oversized and altered bodies", async (t) => {
@@ -104,34 +154,40 @@ test("ZIP validation rejects HTTP length, truncated, oversized and altered bodie
     new Response(Buffer.concat([zipBytes, zipBytes])),
     new Response(Buffer.alloc(zipBytes.length)),
   ].entries()) {
-    await assert.rejects(downloadUpdateZip({ ...manifest, assetId: 22 }, join(directory, `bad-${i}`),
-      () => {}, async () => response), /size|Length|SHA-256/);
+    const { request } = mockedRelease(new Map([[cdn(3), response]]));
+    await assert.rejects(downloadUpdateZip(manifest, join(directory, `bad-${i}`), () => {}, request), /size|Length|SHA-256/);
   }
+  assert.throws(() => myMausBotUpdateZipUrl({ ...manifest, file: `../${manifest.file}` }), /release identity/);
 });
 
-test("Chromium transport exposes one manual API redirect without following it", async () => {
-  const redirect = new EventEmitter();
-  redirect.setHeader = () => {};
-  redirect.end = () => redirect.emit("redirect", 302, "GET", cdn);
-  let aborted = false;
-  redirect.abort = () => { aborted = true; };
-  const options = { redirect: "manual", credentials: "omit", signal: new AbortController().signal, headers: { accept: "application/octet-stream" } };
+test("Chromium transport exposes both GitHub web redirects and blocks redirects from the CDN", async () => {
+  const aborted = [];
+  const locations = new Map([[latestManifest, pinnedManifest], [pinnedManifest, cdn(1)]]);
+  const options = { redirect: "manual", credentials: "omit", signal: new AbortController().signal };
   const net = {
     request: (requestOptions) => {
-      assert.deepEqual(requestOptions, { url: api + "/assets/20", method: "GET", credentials: "omit", redirect: "manual" });
-      return redirect;
+      const { url } = requestOptions;
+      assert.ok(locations.has(url));
+      assert.deepEqual(requestOptions, { url, method: "GET", credentials: "omit", redirect: "manual" });
+      const request = new EventEmitter();
+      request.end = () => request.emit("redirect", 302, "GET", locations.get(url));
+      request.abort = () => { aborted.push(url); request.emit("close"); };
+      return request;
     },
     fetch: (url, fetchOptions) => {
-      assert.equal(url, cdn);
+      assert.equal(url, cdn(1));
       assert.equal(fetchOptions.redirect, "error");
       assert.equal(fetchOptions.credentials, "omit");
       return new Response("bytes");
     },
   };
-  const response = await myMausBotChromiumFetch(net, new URL(api + "/assets/20"), options);
-  assert.equal(response.headers.get("location"), cdn);
-  assert.equal(aborted, true);
-  assert.equal(await (await myMausBotChromiumFetch(net, new URL(cdn), options)).text(), "bytes");
+  for (const [url, location] of locations) {
+    const response = await myMausBotChromiumFetch(net, new URL(url), options);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), location);
+  }
+  assert.deepEqual(aborted, [latestManifest, pinnedManifest]);
+  assert.equal(await (await myMausBotChromiumFetch(net, new URL(cdn(1)), options)).text(), "bytes");
 });
 
 test("coordinator stages newer same-version builds and waits for helper readiness before quit", async (t) => {
@@ -225,8 +281,8 @@ test("macOS bsdtar extraction, quit/PID gate, CodeDirectory pin, startup confirm
       const target = await inspectInstallTarget(executable, manifest.version);
       run("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;00000000;Fixture;", targetPath]);
       const quarantined = run("/usr/bin/xattr", ["-p", "com.apple.quarantine", targetPath]);
-      const staged = await stageMyMausBotUpdate(target, { ...manifest, assetId: 22, size: bytes.length, sha256: hash(bytes) },
-        () => {}, async () => new Response(bytes));
+      const { request } = mockedRelease(new Map([[cdn(3), new Response(bytes)]]));
+      const staged = await stageMyMausBotUpdate(target, { ...manifest, size: bytes.length, sha256: hash(bytes) }, () => {}, request);
       assert.match(run("/usr/bin/xattr", ["-p", "com.apple.quarantine", staged.path], { encoding: "utf8" }), /;/);
       if (scenario === "resigned") {
         await mkdir(join(staged.path, "Contents", "Resources"));
