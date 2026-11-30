@@ -88,7 +88,7 @@ def verify_icons(res, info, png, main):
     print("Finder: 10 standard ICNS representations, 16–1024 px. Dock/windows: verified packaged master PNG.")
 
 
-def verify(app):
+def verify(app, public=False):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == P["bundleId"] and info["CFBundleName"] == P["productName"]
             and info["CFBundleDisplayName"] == info["CFBundleExecutable"] == P["productName"]
@@ -126,8 +126,37 @@ def verify(app):
     chrome = list((res / "browser-engine/chrome").glob("*/chrome-headless-shell"))
     require(len(chrome) == 1, "browser binary missing or ambiguous")
     required = [app, *helpers, speech, res / "cua-driver", res / "cloudflared/cloudflared",
-                res / "browser-engine/agent-browser", chrome[0], res / "android-platform-tools/darwin/adb",
+                res / "browser-engine/agent-browser", chrome[0],
                 res / "cua-sdk/native/libcua_driver_sdk.dylib", res / "cua-sdk/native/cua_driver_node_runtime.node"]
+    if public:
+        require(output("lipo", "-archs", app / "Contents/MacOS/MyMausBot") == "arm64", "expected arm64 executable")
+        forbidden = {"enterprise", "android-platform-tools", "adb", "fastboot", "adb.exe", "fastboot.exe"}
+        require(not any(p.name.lower() in forbidden for p in app.rglob("*")), "enterprise or Android SDK payload found")
+
+        def checked_asar(tree):
+            for name, item in tree.items():
+                require(name.lower() not in forbidden, "unexpected ASAR entry: " + name)
+                checked_asar(item.get("files", {}))
+
+        checked_asar(files)
+        notices = res / "licenses/public"
+        for name in ("PUBLIC-DISTRIBUTION.md", "Electron-LICENSE", "Electron-LICENSES.chromium.html",
+                     "CUA-MIT.txt", "MPL-2.0.txt", "node-runtime-NOTICE.md", "npm-notices.txt",
+                     "Open-Bot-Avatar-LICENSE", "Inter-OFL-1.1.txt", "third_party/provider-icons/LICENSE-Lobe-Icons.txt"):
+            require((notices / name).stat().st_size > 0, "empty notice: " + name)
+        supplemental = (notices / "CUA-supplemental-Linux-licenses.html").read_text()
+        require(all(text in supplemental for text in ("ring 0.17.14", "rustls-webpki 0.103.16",
+                                                      "ISC License")), "incomplete CUA dependency notices")
+        for name in ("ui/novnc-NOTICE.txt", "browser-engine/licenses/README.md",
+                     "browser-engine/licenses/LICENSE-axe-core.txt", "browser-engine/licenses/agent-browser-LICENSE.txt",
+                     "browser-engine/licenses/LICENSE-axe-core-THIRD-PARTY.txt", "licenses/1password-sdk-LICENSE.txt",
+                     "licenses/cloudflared-README.md", "duckdb/node_modules/@duckdb/node-api/LICENSE",
+                     "duckdb/node_modules/@resvg/resvg-js/LICENSE"):
+            require((res / name).stat().st_size > 0, "empty notice: " + name)
+        for name in ("ABOUT", "LICENSE.headless_shell"):
+            require((chrome[0].parent / name).stat().st_size > 0, "empty browser notice: " + name)
+    else:
+        required.append(res / "android-platform-tools/darwin/adb")
     for binary in required:
         subprocess.run(["codesign", "--verify", "--deep", "--strict", binary], check=True)
         sig = subprocess.check_output(["codesign", "-dv", "--verbose=4", binary],
@@ -146,12 +175,13 @@ def main():
     sub.add_argument("tree", type=Path)
     sub = commands.add_parser("verify")
     sub.add_argument("app", type=Path)
+    sub.add_argument("--public", action="store_true")
     args = parser.parse_args()
     if args.cmd == "icon":
         make_icon(args.png, args.tree / "build/MyMausBot.icns")
         shutil.copyfile(args.png, args.tree / "electron/resources/app-icon.png")
     else:
-        verify(args.app.resolve())
+        verify(args.app.resolve(), args.public)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { browserBundleSpec } from "./server/browser-bundle-release.ts";
 
 const mappings = {
-  "android-platform-tools": "android-platform-tools",
+  ...(process.env.MMB_PUBLIC_BUILD === "1" ? {} : { "android-platform-tools": "android-platform-tools" }),
   "browser-engine": "browser-engine",
   cloudflared: "cloudflared", "cua-driver": "cua-driver", "cua-sdk": "cua-sdk",
   "duckdb/node_modules": "duckdb/node_modules",
@@ -37,11 +37,22 @@ export default function checkNative(context) {
     assert(name.startsWith(productName + " Helper"), "unexpected nested app: " + name);
     execFileSync("/usr/libexec/PlistBuddy", ["-c", "Set :CFBundleName " + name, join(frameworks, bundle, "Contents/Info.plist")]);
   }
+  const paths = {};
   for (const [dest, source] of Object.entries(mappings)) {
-    assert.deepEqual(contents(join(out, dest)), contents(join(official, source)), dest);
+    const entries = contents(join(out, dest));
+    assert.deepEqual(entries, contents(join(official, source)), dest);
+    paths[dest] = Object.keys(entries).sort();
   }
   const { files, ...spec } = JSON.parse(readFileSync(join(out, "browser-engine/manifest.json"), "utf8"));
   assert.deepEqual(spec, browserBundleSpec("darwin-arm64"));
   assert(files.length, "empty browser inventory");
+  if (process.env.MMB_PUBLIC_BUILD === "1") {
+    // The signed release changes executable hashes; the manifest still names every file.
+    const expected = files.filter(item => item.kind !== "directory").map(item => "/" + item.path);
+    assert.deepEqual(paths["browser-engine"], [...expected, "/manifest.json"].sort(), "unreviewed browser payload");
+    assert.deepEqual(paths["cua-sdk"], [
+      "/cua-sdk.mjs", "/native/cua_driver_node_runtime.node", "/native/libcua_driver_sdk.dylib",
+    ], "unreviewed CUA SDK payload");
+  }
   console.log("Native trees match the sealed official distribution before signing");
 }

@@ -1,6 +1,6 @@
 # MyMausBot macOS build
 
-This kit produces the Apple Silicon MyMausBot 0.1.187 build 3. The upstream
+This kit produces the Apple Silicon MyMausBot 0.1.187 build 4. The upstream
 OpenMausBot tag `v0.1.187` identifies commit
 `238f2c67eae3018c17ee4ac2431f7a818d279fff` and the matching official macOS app.
 Build from a downstream MyMausBot commit that includes the pinned upstream
@@ -53,3 +53,22 @@ branch and update `mac/pins.json` with the matching upstream tag and commit.
 Review the downstream build number, package lock and native-resource layout
 for that release. Build from the resulting downstream commit with the matching
 signed official app.
+
+## GitHub releases
+
+The default branch of the fork is `mymausbot`. GitHub Actions checks the
+upstream repository for a new stable release every six hours. You can also
+start a check from the Actions tab. A Linux runner checks the upstream tag
+and prepares a candidate commit. A GitHub-hosted Apple Silicon runner builds
+the candidate and verifies the packaged app before publication.
+
+Successful releases include the macOS arm64 ZIP and its SHA-256 checksum.
+The public build excludes the upstream enterprise module and Google Android
+platform-tools. For USB device support, install Android platform-tools and
+set `OMB_ADB_PATH` to your `adb` executable if it is outside the normal SDK
+and PATH locations. This personal fork uses ad hoc macOS signing.
+
+If an upstream change conflicts with a customization, review the failed
+Actions run, resolve the conflict on the maintenance branch, and rerun the
+workflow. The CI definitions under `mymausbot-build/upstream-workflows/`
+are archived copies for reference.

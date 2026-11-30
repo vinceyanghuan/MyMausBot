@@ -17,7 +17,25 @@ config.mac.identity = "-";
 const speech = config.mac.extraResources.find(entry => entry.to === "OpenMausBot Speech.app");
 speech.to = pins.productName + " Speech.app";
 config.mac.icon = "build/MyMausBot.icns";
-config.electronDist = "../electron-runtime";
+config.electronDist = process.env.MMB_ELECTRON_RUNTIME;
+if (process.env.MMB_PUBLIC_BUILD === "1") {
+  const path = require("node:path");
+  const resources = path.join(process.env.OMB_OFFICIAL_APP, "Contents", "Resources");
+  const native = new Set(["cua-driver", "cua-sdk", "cloudflared/cloudflared", "browser-engine", "duckdb/node_modules"]);
+  config.mac.extraResources = config.mac.extraResources.map(entry => {
+    if (entry === speech) return entry;
+    if (!native.delete(entry.to)) throw Error("Unreviewed native resource: " + entry.to);
+    return { ...entry, from: path.join(resources, entry.to) };
+  });
+  if (native.size) throw Error("Missing native resource " + [...native].join(", "));
+  config.extraResources = config.extraResources.filter(entry => entry.to !== "android-platform-tools");
+  for (const { from, to } of config.extraResources) {
+    if (!["dist", "dist-server", "dist-companion", "skills"].includes(from) && !to.startsWith("licenses/")) {
+      throw Error("Unreviewed public resource: " + from);
+    }
+  }
+  config.extraResources.push({ from: "dist-public-notices", to: "licenses/public" });
+}
 config.afterPack = "./local-resources.mjs";
 config.mac.extendInfo = Object.fromEntries(Object.entries(config.mac.extendInfo).map(([key, value]) => [
   key, typeof value === "string" ? value.replaceAll("OpenMausBot", pins.productName) : value
