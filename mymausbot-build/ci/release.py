@@ -1,7 +1,6 @@
 """Prepare a fork merge on Linux, or publish a previously verified candidate."""
 
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -9,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import zipfile
 
 FORK = "vinceyanghuan/MyMausBot"
@@ -259,9 +257,8 @@ def unpack(envelope, folder):
 def publish(base):
     candidate = checked(os.environ["CANDIDATE"], SHA)
     if git("ls-tree", candidate, "--", "enterprise"):
-        archive = subprocess.check_output(["git", "archive", candidate, "enterprise"])
-        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-            require(not source.getmembers(), "The release source archive includes enterprise files")
+        attribute = git("check-attr", f"--source={candidate}", "export-ignore", "--", "enterprise")
+        require(attribute == "enterprise: export-ignore: set", "The release source archive includes enterprise files")
     tag = checked(os.environ["OFFICIAL_TAG"], SEMVER)
     build = checked(os.environ["BUILD_NUMBER"], r"[1-9][0-9]*")
     digest = checked(os.environ["OFFICIAL_SHA256"], DIGEST)
