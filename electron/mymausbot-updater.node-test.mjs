@@ -9,7 +9,7 @@ import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { downloadUpdateZip, fetchUpdateManifest, isNewerMyMausBotUpdate, verifyUpdateManifest } from "./mymausbot-update-feed.mjs";
 import { confirmMyMausBotStartup, inspectInstallTarget, stageMyMausBotUpdate, validateArchivePaths } from "./mymausbot-update-mac.mjs";
-import { createMyMausBotUpdater, myMausBotChromiumFetch } from "./mymausbot-updater.mjs";
+import { createMyMausBotUpdater, launchMyMausBotInstaller, myMausBotChromiumFetch } from "./mymausbot-updater.mjs";
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -207,7 +207,7 @@ async function signedApp(path, binary, build) {
   return executable;
 }
 
-test("macOS bsdtar extraction, quit/PID gate, CodeDirectory pin, startup confirmation and atomic rollback", { skip: macOnly }, async (t) => {
+test("macOS bsdtar extraction, quit/PID gate, CodeDirectory pin, startup confirmation and atomic rollback", { skip: macOnly, timeout: 45_000 }, async (t) => {
   const root = await workspace(t);
   const binary = join(root, "fixture");
   run("/usr/bin/xcrun", ["clang", "-arch", "arm64", "-x", "c", "-", "-o", binary], { input: "int main(void) { return 0; }" });
@@ -217,7 +217,7 @@ test("macOS bsdtar extraction, quit/PID gate, CodeDirectory pin, startup confirm
   run("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--keepParent", input, archive]);
   const bytes = await readFile(archive);
   const scriptSource = await readFile(new URL("./mymausbot-update-install.sh", import.meta.url), "utf8");
-  for (const scenario of ["open-failure", "no-startup", "running-no-startup", "resigned", "confirmed"]) {
+  for (const scenario of ["unconfirmed-quit", "open-failure", "no-startup", "running-no-startup", "resigned", "confirmed"]) {
     await t.test(scenario, async () => {
       const parent = join(root, scenario);
       const targetPath = join(parent, appName);
@@ -250,17 +250,19 @@ test("macOS bsdtar extraction, quit/PID gate, CodeDirectory pin, startup confirm
       await writeFile(installer, script);
       const parentProcess = spawn("/bin/sleep", ["30"]);
       t.after(() => parentProcess.kill());
-      const child = spawn("/bin/bash", [installer, String(parentProcess.pid), target.path, staged.directory,
+      const child = scenario === "unconfirmed-quit"
+        ? launchMyMausBotInstaller({ target, staged, logDirectory: parent, pid: parentProcess.pid })
+        : spawn("/bin/bash", [installer, String(parentProcess.pid), target.path, staged.directory,
         target.parentIdentity, target.identity, staged.directoryIdentity, staged.identity, staged.codeDirectoryHash, staged.quarantine],
       { stdio: ["ignore", "pipe", "pipe", "ignore", "pipe"] });
       t.after(() => child.kill());
       let stdout = "", stderr = "";
-      child.stdout.on("data", (bytes) => { stdout += bytes; });
-      child.stderr.on("data", (bytes) => { stderr += bytes; });
+      child.stdout?.on("data", (bytes) => { stdout += bytes; });
+      child.stderr?.on("data", (bytes) => { stderr += bytes; });
       const closed = once(child, "close");
-      const [ready] = await once(child.stdio[4], "data");
+      const [ready] = await Promise.race([once(child.stdio[4], "data"), closed.then(([code]) => assert.fail(`Helper exited before ready (${code}): ${stderr}`))]);
       assert.equal(ready.toString(), "ready\n");
-      await writeFile(join(staged.directory, "quit-confirmed"), "");
+      if (scenario !== "unconfirmed-quit") await writeFile(join(staged.directory, "quit-confirmed"), "");
       assert.equal(await identity(targetPath), target.identity);
       const parentExit = once(parentProcess, "exit");
       parentProcess.kill();
@@ -273,7 +275,11 @@ test("macOS bsdtar extraction, quit/PID gate, CodeDirectory pin, startup confirm
         await confirmMyMausBotStartup(await inspectInstallTarget(executable, manifest.version));
       }
       const [status] = await closed;
-      if (scenario === "confirmed") {
+      if (scenario === "unconfirmed-quit") {
+        assert.equal(status, 1);
+        assert.equal(await identity(targetPath), target.identity);
+        assert.match(await readFile(join(parent, "mymausbot-install.log"), "utf8"), /quit was not confirmed/);
+      } else if (scenario === "confirmed") {
         assert.equal(status, 0, stderr);
         assert.equal(await identity(targetPath), staged.identity);
       } else if (scenario === "running-no-startup") {
@@ -281,7 +287,7 @@ test("macOS bsdtar extraction, quit/PID gate, CodeDirectory pin, startup confirm
         assert.equal(await identity(targetPath), staged.identity);
         assert.equal(await identity(join(parent, `.mymausbot-rollback-${process.getuid()}`, appName)), target.identity);
         assert.match(stderr, /Rollback path/);
-        return;
+        await confirmMyMausBotStartup(await inspectInstallTarget(executable, manifest.version));
       } else {
         assert.equal(status, 1, stderr);
         assert.equal(await identity(targetPath), target.identity);

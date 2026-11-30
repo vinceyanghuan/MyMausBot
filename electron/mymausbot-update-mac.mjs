@@ -172,9 +172,14 @@ export async function confirmMyMausBotStartup(target) {
     const { identity, codeDirectoryHash } = await validateStagedBundle(target.path, target);
     if (expected !== `${identity} ${codeDirectoryHash}` ||
         fileIdentity(await lstat(rollback)) !== fileIdentity(directory)) return;
-    await writeFile(join(rollback, "booted"), `${expected}\n`, { flag: "wx", mode: 0o600 });
+    await writeFile(join(rollback, "booted"), `${expected}\n`, { flag: "wx", mode: 0o600 })
+      .catch((error) => { if (error.code !== "EEXIST") throw error; });
+    // A timed-out helper leaves this last, after it has stopped trying to swap the bundles.
+    const deferred = await lstat(join(rollback, "deferred"));
+    if (deferred.isFile() && deferred.uid === directory.uid &&
+        fileIdentity(await lstat(rollback)) === fileIdentity(directory)) await rm(rollback, { recursive: true });
   } catch (error) {
-    if (error.code !== "ENOENT" && error.code !== "EEXIST") throw error;
+    if (error.code !== "ENOENT") throw error;
   }
 }
 

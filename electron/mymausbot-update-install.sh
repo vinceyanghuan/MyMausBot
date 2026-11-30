@@ -78,9 +78,20 @@ verify_bundle() {
 }
 
 app_running() {
-  local commands
+  local commands launched
   commands=$(/bin/ps -axww -o comm=) || return 0
-  /usr/bin/grep -Fqx "$target/Contents/MacOS/MyMausBot" <<<"$commands"
+  if /usr/bin/grep -Fqx "$target/Contents/MacOS/MyMausBot" <<<"$commands"; then return 0; fi
+  launched=$(/usr/bin/osascript -l JavaScript -e '
+    ObjC.import("AppKit");
+    function run([target]) {
+      const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier("local.sean.openmausbot.egolite");
+      for (let i = 0; i < apps.count; i++) {
+        const path = ObjC.unwrap(apps.objectAtIndex(i).bundleURL.path);
+        if (path === target || (typeof path === "string" && path.includes("/AppTranslocation/"))) return "yes";
+      }
+      return "no";
+    }' "$target") || return 0
+  [[ "$launched" != no ]]
 }
 
 rollbackCreated=false
@@ -94,6 +105,9 @@ finish_install() {
     if verify_bundle "$target"; then /usr/bin/open -a "$target" || true; fi
   else
     printf 'Could not restore MyMausBot.app. Rollback path is %s\n' "$backup" >&2
+    if "$rollbackCreated" && matches_directory "$target" "$candidateIdentity" && matches_directory "$backup" "$targetIdentity"; then
+      : > "$rollback/deferred"
+    fi
   fi
   if matches_directory "$stage" "$stageIdentity"; then /bin/rm -rf -- "$stage"; fi
 }
